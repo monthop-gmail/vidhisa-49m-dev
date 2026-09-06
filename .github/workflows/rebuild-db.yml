@@ -13,16 +13,19 @@ jobs:
     steps:
       - name: SSH and rebuild DB
         uses: appleboy/ssh-action@v1.2.5
+        env:
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
         with:
           host: ${{ secrets.GCP_VM_HOST }}
           username: ${{ secrets.GCP_VM_USER }}
           key: ${{ secrets.GCP_VM_SSH_KEY }}
+          envs: ADMIN_PASSWORD
           script: |
             cd /root/vidhisa-49m-dev
             git pull origin main
 
             echo "=== Backup GGS URLs ==="
-            TOKEN=$(curl -sf -X POST http://localhost:8000/api/auth/login -H 'Content-Type: application/json' -d '{"username":"admin","password":"vidhisa2569"}' | python3 -c "import sys,json; print(json.load(sys.stdin).get('token',''))" || echo "")
+            TOKEN=$(curl -sf -X POST http://localhost:8000/api/auth/login -H 'Content-Type: application/json' -d "{\"username\":\"admin\",\"password\":\"$ADMIN_PASSWORD\"}" | python3 -c "import sys,json; print(json.load(sys.stdin).get('token',''))" || echo "")
             if [ -n "$TOKEN" ]; then
               curl -sf http://localhost:8000/api/ggs/sources > /tmp/ggs-urls-backup.json
               COUNT=$(python3 -c "import json; print(len([b for b in json.load(open('/tmp/ggs-urls-backup.json')) if b.get('ggs_url_org') or b.get('ggs_url_participant') or b.get('ggs_url_record_bulk') or b.get('ggs_url_record_ind')]))")
@@ -40,7 +43,7 @@ jobs:
             curl -sf http://localhost:8000/api/healthz && echo " ✅ API OK" || echo " ❌ API FAILED"
 
             echo "=== Restore GGS URLs ==="
-            TOKEN=$(curl -sf -X POST http://localhost:8000/api/auth/login -H 'Content-Type: application/json' -d '{"username":"admin","password":"vidhisa2569"}' | python3 -c "import sys,json; print(json.load(sys.stdin).get('token',''))" || echo "")
+            TOKEN=$(curl -sf -X POST http://localhost:8000/api/auth/login -H 'Content-Type: application/json' -d "{\"username\":\"admin\",\"password\":\"$ADMIN_PASSWORD\"}" | python3 -c "import sys,json; print(json.load(sys.stdin).get('token',''))" || echo "")
             if [ -n "$TOKEN" ] && [ -s /tmp/ggs-urls-backup.json ]; then
               python3 /root/vidhisa-49m-dev/scripts/restore-ggs-urls.py "$TOKEN" /tmp/ggs-urls-backup.json || echo "⚠️ Restore failed"
             else
