@@ -62,6 +62,8 @@ jobs:
         run: |
           pip install -r services/api/requirements-test.txt
           cd services/api
+          # โหลด JWT_SECRET (และตัวแปรอื่น) จาก .env ที่ copy จาก .env.example
+          set -a; source ../../.env; set +a
           python -m pytest tests/ -v --tb=short
 
   deploy:
