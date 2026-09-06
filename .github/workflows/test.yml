@@ -64,6 +64,8 @@ jobs:
       - name: Run tests
         run: |
           cd services/api
+          # โหลด JWT_SECRET (และตัวแปรอื่น) จาก .env — auth.py fail-closed ต้องการ
+          set -a; source ../../.env; set +a
           python -m pytest tests/ -v --tb=short
 
       - name: Show logs on failure
