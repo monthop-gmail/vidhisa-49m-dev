@@ -1,6 +1,17 @@
 const FMT = new Intl.NumberFormat('th-TH');
 const sortState = {}; // tableId → {col, asc}
 
+// === HTML escape helper (กัน stored XSS จากชื่อ/ข้อมูลผู้ใช้) ===
+function esc(v) {
+    if (v === null || v === undefined) return '';
+    return String(v)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 // === Detail modal ===
 
 function closeDetailModal() {
@@ -9,7 +20,8 @@ function closeDetailModal() {
 
 function _row(label, value) {
     if (value === null || value === undefined || value === '') return '';
-    return `<tr><td style="padding:0.2rem 0.5rem; color:#666; white-space:nowrap;">${label}</td><td style="padding:0.2rem 0.5rem;"><b>${value}</b></td></tr>`;
+    // auto-escape label + value (กัน XSS จากข้อมูลผู้ใช้)
+    return `<tr><td style="padding:0.2rem 0.5rem; color:#666; white-space:nowrap;">${esc(label)}</td><td style="padding:0.2rem 0.5rem;"><b>${esc(value)}</b></td></tr>`;
 }
 
 async function showOrgDetail(orgId) {
@@ -23,11 +35,11 @@ async function showOrgDetail(orgId) {
         const recs = await (await fetch(`/api/records?org_id=${encodeURIComponent(orgId)}&limit=5000`)).json();
         const myRecs = recs.sort((a,b) => (b.date||'').localeCompare(a.date||''));
         const recRows = myRecs.slice(0, 30).map(r =>
-            `<tr><td>${r.date}</td><td>${r.type}</td><td>${FMT.format(r.minutes)}</td><td>${r.status}</td></tr>`
+            `<tr><td>${esc(r.date)}</td><td>${esc(r.type)}</td><td>${FMT.format(r.minutes)}</td><td>${esc(r.status)}</td></tr>`
         ).join('');
         content.innerHTML = `
-            <h2 style="margin-top:0">${org.name}</h2>
-            <p style="color:#666;">${org.id} · ${org.org_type || ''} · สาขา ${org.branch_id || '-'}</p>
+            <h2 style="margin-top:0">${esc(org.name)}</h2>
+            <p style="color:#666;">${esc(org.id)} · ${esc(org.org_type || '')} · สาขา ${esc(org.branch_id || '-')}</p>
             <table style="border-collapse:collapse; margin-bottom:1rem;">
                 ${_row('จังหวัด', [org.sub_district, org.district, org.province].filter(Boolean).join(' / ') || '-')}
                 ${_row('Email', org.email)}
@@ -46,7 +58,7 @@ async function showOrgDetail(orgId) {
             </table>
         `;
     } catch (e) {
-        content.innerHTML = `<p style="color:#e53935;">โหลดไม่สำเร็จ: ${e}</p>`;
+        content.innerHTML = `<p style="color:#e53935;">โหลดไม่สำเร็จ: ${esc(String(e))}</p>`;
     }
 }
 
@@ -63,15 +75,15 @@ async function showParticipantDetail(pid) {
         const approved = myRecs.filter(r => r.status === 'approved');
         const totalMin = approved.reduce((s,r) => s + (r.minutes || 0), 0);
         const recRows = myRecs.map(r =>
-            `<tr><td>${r.date}</td><td>${FMT.format(r.minutes)}</td><td>${[
+            `<tr><td>${esc(r.date)}</td><td>${FMT.format(r.minutes)}</td><td>${[
                 r.morning_male ? 'เช้า' : '',
                 r.afternoon_male ? 'กลางวัน' : '',
                 r.evening_male ? 'เย็น' : '',
-            ].filter(Boolean).join(' · ')}</td><td>${r.status}</td></tr>`
+            ].filter(Boolean).join(' · ')}</td><td>${esc(r.status)}</td></tr>`
         ).join('');
         content.innerHTML = `
-            <h2 style="margin-top:0">${p.prefix || ''}${p.first_name} ${p.last_name}</h2>
-            <p style="color:#666;">ID ${p.id} · รหัส ${p.member_code || '-'} · สาขา ${p.branch_id}</p>
+            <h2 style="margin-top:0">${esc(p.prefix || '')}${esc(p.first_name)} ${esc(p.last_name)}</h2>
+            <p style="color:#666;">ID ${esc(p.id)} · รหัส ${esc(p.member_code || '-')} · สาขา ${esc(p.branch_id)}</p>
             <table style="border-collapse:collapse; margin-bottom:1rem;">
                 ${_row('เพศ', p.gender)}
                 ${_row('อายุ', p.age)}
@@ -89,7 +101,7 @@ async function showParticipantDetail(pid) {
             </table>
         `;
     } catch (e) {
-        content.innerHTML = `<p style="color:#e53935;">โหลดไม่สำเร็จ: ${e}</p>`;
+        content.innerHTML = `<p style="color:#e53935;">โหลดไม่สำเร็จ: ${esc(String(e))}</p>`;
     }
 }
 
@@ -152,10 +164,10 @@ async function loadPendingOrgs() {
         if (btn) btn.style.display = 'inline-block';
         data.forEach(o => {
             tbody.innerHTML += `<tr>
-                <td><input type="checkbox" class="pending-org-cb" value="${o.id}"></td>
-                <td>${o.id}</td><td>${o.name}</td><td>${o.org_type || '-'}</td><td>${o.branch_id || '-'}</td>
-                <td><button class="btn-approve" onclick="approveOne('org','${o.id}')">อนุมัติ</button>
-                <button class="btn-reject" onclick="rejectOne('org','${o.id}')">ปฏิเสธ</button></td></tr>`;
+                <td><input type="checkbox" class="pending-org-cb" value="${esc(o.id)}"></td>
+                <td>${esc(o.id)}</td><td>${esc(o.name)}</td><td>${esc(o.org_type || '-')}</td><td>${esc(o.branch_id || '-')}</td>
+                <td><button class="btn-approve" onclick="approveOne('org','${esc(o.id)}')">อนุมัติ</button>
+                <button class="btn-reject" onclick="rejectOne('org','${esc(o.id)}')">ปฏิเสธ</button></td></tr>`;
         });
     } catch (e) { console.error('pending org error:', e); }
 }
@@ -179,10 +191,10 @@ async function loadPendingParticipants() {
         if (btn) btn.style.display = 'inline-block';
         data.forEach(p => {
             tbody.innerHTML += `<tr>
-                <td><input type="checkbox" class="pending-p-cb" value="${p.id}"></td>
-                <td>${p.id}</td><td>${p.first_name}</td><td>${p.last_name}</td><td>${p.branch_id}</td>
-                <td><button class="btn-approve" onclick="approveOne('participant',${p.id})">อนุมัติ</button>
-                <button class="btn-reject" onclick="rejectOne('participant',${p.id})">ปฏิเสธ</button></td></tr>`;
+                <td><input type="checkbox" class="pending-p-cb" value="${esc(p.id)}"></td>
+                <td>${esc(p.id)}</td><td>${esc(p.first_name)}</td><td>${esc(p.last_name)}</td><td>${esc(p.branch_id)}</td>
+                <td><button class="btn-approve" onclick="approveOne('participant',${esc(p.id)})">อนุมัติ</button>
+                <button class="btn-reject" onclick="rejectOne('participant',${esc(p.id)})">ปฏิเสธ</button></td></tr>`;
         });
     } catch (e) { console.error('pending participant error:', e); }
 }
@@ -205,13 +217,13 @@ async function loadPending() {
         empty.style.display = 'none';
         if (btn) btn.style.display = 'inline-block';
         data.forEach(r => {
-            const flags = (r.flags || []).map(f => `<span class="flag-badge">${f}</span>`).join(' ');
+            const flags = (r.flags || []).map(f => `<span class="flag-badge">${esc(f)}</span>`).join(' ');
             tbody.innerHTML += `<tr>
-                <td><input type="checkbox" class="pending-rec-cb" value="${r.id}"></td>
-                <td>${r.id}</td><td>${r.type}</td><td>${r.name}</td><td>${r.minutes}</td>
-                <td>${r.date}</td><td>${flags}</td>
-                <td><button class="btn-approve" onclick="approveOne('record',${r.id})">อนุมัติ</button>
-                <button class="btn-reject" onclick="rejectOne('record',${r.id})">ปฏิเสธ</button></td></tr>`;
+                <td><input type="checkbox" class="pending-rec-cb" value="${esc(r.id)}"></td>
+                <td>${esc(r.id)}</td><td>${esc(r.type)}</td><td>${esc(r.name)}</td><td>${esc(r.minutes)}</td>
+                <td>${esc(r.date)}</td><td>${flags}</td>
+                <td><button class="btn-approve" onclick="approveOne('record',${esc(r.id)})">อนุมัติ</button>
+                <button class="btn-reject" onclick="rejectOne('record',${esc(r.id)})">ปฏิเสธ</button></td></tr>`;
         });
     } catch (e) { console.error('pending error:', e); }
 }
@@ -274,10 +286,10 @@ async function loadOrganizations() {
         const tbody = document.querySelector('#org-table tbody');
         tbody.innerHTML = '';
         data.forEach(o => {
-            tbody.innerHTML += `<tr style="cursor:pointer" onclick="showOrgDetail('${o.id}')">
-                <td>${o.id}</td><td>${o.name}</td><td>${o.org_type || '-'}</td>
-                <td>${o.province || '-'}</td>
-                <td>${o.gender_male ?? '-'}</td><td>${o.gender_female ?? '-'}</td><td>${o.gender_unspecified ?? '-'}</td>
+            tbody.innerHTML += `<tr style="cursor:pointer" onclick="showOrgDetail('${esc(o.id)}')">
+                <td>${esc(o.id)}</td><td>${esc(o.name)}</td><td>${esc(o.org_type || '-')}</td>
+                <td>${esc(o.province || '-')}</td>
+                <td>${esc(o.gender_male ?? '-')}</td><td>${esc(o.gender_female ?? '-')}</td><td>${esc(o.gender_unspecified ?? '-')}</td>
                 <td>${FMT.format(o.total_minutes)}</td><td>${FMT.format(o.total_records)}</td></tr>`;
         });
     } catch (e) { console.error('org error:', e); }
@@ -291,8 +303,8 @@ async function loadBranchTable() {
         tbody.innerHTML = '';
         data.forEach(b => {
             tbody.innerHTML += `<tr>
-                <td>${b.id}</td><td>${b.name}</td><td>${b.group_id || '-'}</td>
-                <td>${b.province}</td><td>${b.admin_name || '-'}</td>
+                <td>${esc(b.id)}</td><td>${esc(b.name)}</td><td>${esc(b.group_id || '-')}</td>
+                <td>${esc(b.province)}</td><td>${esc(b.admin_name || '-')}</td>
                 <td>${FMT.format(b.total_minutes)}</td><td>${FMT.format(b.total_records)}</td></tr>`;
         });
     } catch (e) { console.error('branch table error:', e); }
@@ -323,10 +335,10 @@ async function loadParticipants(append) {
         empty.style.display = 'none';
 
         data.forEach(p => {
-            tbody.innerHTML += `<tr style="cursor:pointer" onclick="showParticipantDetail(${p.id})">
-                <td>${p.id}</td><td>${p.member_code || '-'}</td><td>${p.first_name}</td>
-                <td>${p.last_name}</td><td>${p.gender || '-'}</td><td>${p.age || '-'}</td>
-                <td>${p.enrolled_date || '-'}</td>
+            tbody.innerHTML += `<tr style="cursor:pointer" onclick="showParticipantDetail(${esc(p.id)})">
+                <td>${esc(p.id)}</td><td>${esc(p.member_code || '-')}</td><td>${esc(p.first_name)}</td>
+                <td>${esc(p.last_name)}</td><td>${esc(p.gender || '-')}</td><td>${esc(p.age || '-')}</td>
+                <td>${esc(p.enrolled_date || '-')}</td>
                 <td>${FMT.format(p.total_minutes || 0)}</td><td>${FMT.format(p.total_records || 0)}</td></tr>`;
         });
 
@@ -360,9 +372,9 @@ async function loadBulkRecords(append) {
             const as = (r.afternoon_male||0)+(r.afternoon_female||0)+(r.afternoon_unspecified||0);
             const es = (r.evening_male||0)+(r.evening_female||0)+(r.evening_unspecified||0);
             tbody.innerHTML += `<tr>
-                <td>${r.id}</td><td>${r.name}</td><td>${FMT.format(r.minutes)}</td>
+                <td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${FMT.format(r.minutes)}</td>
                 <td>${ms || '-'}</td><td>${as || '-'}</td><td>${es || '-'}</td>
-                <td>${r.date}</td><td>${r.status}</td></tr>`;
+                <td>${esc(r.date)}</td><td>${esc(r.status)}</td></tr>`;
         });
 
         bulkRecordOffset += data.length;
@@ -395,9 +407,9 @@ async function loadIndRecords(append) {
             const as = (r.afternoon_male||0)+(r.afternoon_female||0)+(r.afternoon_unspecified||0);
             const es = (r.evening_male||0)+(r.evening_female||0)+(r.evening_unspecified||0);
             tbody.innerHTML += `<tr>
-                <td>${r.id}</td><td>${r.member_code || '-'}</td><td>${r.name}</td><td>${FMT.format(r.minutes)}</td>
+                <td>${esc(r.id)}</td><td>${esc(r.member_code || '-')}</td><td>${esc(r.name)}</td><td>${FMT.format(r.minutes)}</td>
                 <td>${ms ? '✓' : ''}</td><td>${as ? '✓' : ''}</td><td>${es ? '✓' : ''}</td>
-                <td>${r.date}</td><td>${r.status}</td></tr>`;
+                <td>${esc(r.date)}</td><td>${esc(r.status)}</td></tr>`;
         });
 
         indRecordOffset += data.length;

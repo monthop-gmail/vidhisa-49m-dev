@@ -1,5 +1,16 @@
 const FMT = new Intl.NumberFormat('th-TH');
 
+// HTML escape helper (กัน stored XSS จากชื่อ/ข้อมูลผู้ใช้)
+function esc(v) {
+    if (v === null || v === undefined) return '';
+    return String(v)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 function formatThaiDate(str) {
     if (!str) return '-';
     const d = new Date(str);
@@ -118,8 +129,8 @@ async function loadLeaderboard(type, btn) {
 
         data.forEach(item => {
             const name = type === 'branch' ? item.branch_name : item.name;
-            const extra = type === 'org' && item.org_type ? ` <small>(${item.org_type})</small>` : '';
-            tbody.innerHTML += `<tr><td>${item.rank}</td><td>${name}${extra}</td><td>${FMT.format(item.minutes)}</td></tr>`;
+            const extra = type === 'org' && item.org_type ? ` <small>(${esc(item.org_type)})</small>` : '';
+            tbody.innerHTML += `<tr><td>${esc(item.rank)}</td><td>${esc(name)}${extra}</td><td>${FMT.format(item.minutes)}</td></tr>`;
         });
     } catch (e) {
         console.error('leaderboard error:', e);
@@ -147,21 +158,21 @@ async function loadProvinceTable(view, btn) {
             const res = await fetch('/api/stats/by-province');
             const data = await res.json();
             data.forEach((d, i) => {
-                tbody.innerHTML += `<tr><td>${i + 1}</td><td>${d.province}</td><td>${FMT.format(d.minutes)}</td><td>${FMT.format(d.records)}</td></tr>`;
+                tbody.innerHTML += `<tr><td>${i + 1}</td><td>${esc(d.province)}</td><td>${FMT.format(d.minutes)}</td><td>${FMT.format(d.records)}</td></tr>`;
             });
         } else if (view === 'group') {
             thead.innerHTML = '<tr><th>#</th><th>กลุ่ม</th><th>จังหวัด</th><th>สาขา</th><th>นาที</th></tr>';
             const res = await fetch('/api/stats/by-group');
             const data = await res.json();
             data.forEach((d, i) => {
-                tbody.innerHTML += `<tr><td>${i + 1}</td><td>${d.group_name}</td><td>${d.provinces.join(', ')}</td><td>${d.branches_count}</td><td>${FMT.format(d.minutes)}</td></tr>`;
+                tbody.innerHTML += `<tr><td>${i + 1}</td><td>${esc(d.group_name)}</td><td>${esc(d.provinces.join(', '))}</td><td>${esc(d.branches_count)}</td><td>${FMT.format(d.minutes)}</td></tr>`;
             });
         } else if (view === 'branch') {
             thead.innerHTML = '<tr><th>#</th><th>สาขา</th><th>จังหวัด</th><th>นาที</th></tr>';
             const res = await fetch('/api/stats/by-branch');
             const data = await res.json();
             data.forEach((d, i) => {
-                tbody.innerHTML += `<tr><td>${i + 1}</td><td>${d.branch_name}</td><td>${d.province}</td><td>${FMT.format(d.minutes)}</td></tr>`;
+                tbody.innerHTML += `<tr><td>${i + 1}</td><td>${esc(d.branch_name)}</td><td>${esc(d.province)}</td><td>${FMT.format(d.minutes)}</td></tr>`;
             });
         } else if (view === 'org') {
             thead.innerHTML = '<tr><th>#</th><th>องค์กร</th><th>ประเภท</th><th>จังหวัด</th><th>นาที</th><th>รายการ</th></tr>';
@@ -171,7 +182,7 @@ async function loadProvinceTable(view, btn) {
             const data = all.filter(d => d.org_type === 'หน่วยงาน');
             data.sort((a, b) => b.total_minutes - a.total_minutes);
             data.forEach((d, i) => {
-                tbody.innerHTML += `<tr><td>${i + 1}</td><td>${d.name}</td><td>${d.org_type || '-'}</td><td>${d.province || '-'}</td><td>${FMT.format(d.total_minutes)}</td><td>${FMT.format(d.total_records)}</td></tr>`;
+                tbody.innerHTML += `<tr><td>${i + 1}</td><td>${esc(d.name)}</td><td>${esc(d.org_type || '-')}</td><td>${esc(d.province || '-')}</td><td>${FMT.format(d.total_minutes)}</td><td>${FMT.format(d.total_records)}</td></tr>`;
             });
         }
     } catch (e) {
