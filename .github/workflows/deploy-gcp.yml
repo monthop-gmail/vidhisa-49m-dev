@@ -82,5 +82,11 @@ jobs:
           envs: JWT_SECRET
           script: |
             cd /root/vidhisa-49m-dev
+            # Sync JWT_SECRET เข้า .env (idempotent) — กันกรณี VM reboot ไม่มี env var
+            if grep -q '^JWT_SECRET=' .env 2>/dev/null; then
+              sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$JWT_SECRET|" .env
+            else
+              echo "JWT_SECRET=$JWT_SECRET" >> .env
+            fi
             export JWT_SECRET  # inject to docker compose env
             make deploy-prod
