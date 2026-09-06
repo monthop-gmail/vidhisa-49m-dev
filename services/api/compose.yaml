@@ -4,7 +4,8 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-vidhisa}:${POSTGRES_PASSWORD:-changeme}@vidhisa-db:5432/${POSTGRES_DB:-vidhisa49m}
       TZ: ${TZ:-Asia/Bangkok}
-      JWT_SECRET: ${JWT_SECRET:-vidhisa-49m-dev-secret}
+      # ห้ามมี default value — auth.py fail-closed จะ reject ถ้าไม่ตั้งค่าใน .env
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET ต้องตั้งค่าใน .env (≥20 chars, generate: openssl rand -base64 48)}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}

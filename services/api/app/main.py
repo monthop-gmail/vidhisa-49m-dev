@@ -116,11 +116,22 @@ app.state.limiter = branch_view.limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 app.add_middleware(NoCacheMiddleware)
+# CORS — จำกัด origin เฉพาะที่ trust (dashboard prod + local dev)
+# override ได้ผ่าน env CORS_ORIGINS (comma-separated)
+_DEFAULT_CORS = [
+    "http://34.15.162.243:8080",   # production dashboard
+    "http://localhost:8080",        # local dashboard
+    "http://localhost:5173",        # admin-ui vite dev
+    "http://localhost:5174",        # me-ui vite dev
+]
+_cors_env = os.getenv("CORS_ORIGINS", "").strip()
+_cors_origins = [o.strip() for o in _cors_env.split(",") if o.strip()] if _cors_env else _DEFAULT_CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins,
     allow_methods=["*"],
     allow_headers=["*"],
+    allow_credentials=True,
 )
 
 app.include_router(auth.router, prefix="/api")

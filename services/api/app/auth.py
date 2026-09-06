@@ -14,7 +14,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models import User
 
-SECRET_KEY = os.getenv("JWT_SECRET", "vidhisa-49m-secret-change-me")
+# === Fail-closed: reject start ถ้า JWT_SECRET ยังเป็น default หรือสั้นเกินไป ===
+# ป้องกันกรณี deploy ลืมตั้ง env → attacker ปลอม token เป็น central_admin ได้
+_INSECURE_JWT_DEFAULTS = frozenset({
+    "vidhisa-49m-secret-change-me",
+    "vidhisa-49m-dev-secret",
+    "change-me-to-random-secret",
+    "changeme", "change-me", "secret", "test", "dev",
+})
+SECRET_KEY = os.getenv("JWT_SECRET", "")
+if not SECRET_KEY or SECRET_KEY in _INSECURE_JWT_DEFAULTS or len(SECRET_KEY) < 20:
+    raise RuntimeError(
+        "❌ JWT_SECRET ต้องตั้งค่าเป็น random string ≥ 20 ตัวอักษร "
+        "(ปัจจุบันเป็นค่า default/สั้นเกิน — เสี่ยงต่อการปลอม JWT). "
+        "สร้างด้วย: openssl rand -base64 48"
+    )
 ALGORITHM = "HS256"
 TOKEN_EXPIRE_HOURS = 24
 

@@ -2,7 +2,9 @@ services:
   vidhisa-adminer:
     image: adminer:latest
     ports:
-      - "${ADMINER_PORT:-8081}:8080"
+      # bind เฉพาะ loopback (127.0.0.1) — เข้าถึงจาก host เดียวกันเท่านั้น (SSH tunnel)
+      # กัน DB UI เปิดสู่ internet
+      - "127.0.0.1:${ADMINER_PORT:-8081}:8080"
     environment:
       ADMINER_DEFAULT_SERVER: vidhisa-db
       ADMINER_DESIGN: nette

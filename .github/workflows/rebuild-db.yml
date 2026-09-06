@@ -15,13 +15,15 @@ jobs:
         uses: appleboy/ssh-action@v1.2.5
         env:
           ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
         with:
           host: ${{ secrets.GCP_VM_HOST }}
           username: ${{ secrets.GCP_VM_USER }}
           key: ${{ secrets.GCP_VM_SSH_KEY }}
-          envs: ADMIN_PASSWORD
+          envs: ADMIN_PASSWORD,JWT_SECRET
           script: |
             cd /root/vidhisa-49m-dev
+            export JWT_SECRET  # ให้ docker compose มองเห็น
             git pull origin main
 
             echo "=== Backup GGS URLs ==="
