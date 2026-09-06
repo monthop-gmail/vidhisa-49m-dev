@@ -8,7 +8,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import get_current_user, get_current_user_optional, scoped_branch_filter
+from app.auth import get_current_user, get_current_user_optional, require_central_admin, scoped_branch_filter
 from app.branch_auth import check_branch_access
 from app.database import get_db
 from app.models import Branch, Organization, Record, User
@@ -120,6 +120,7 @@ async def export_organizations(db: AsyncSession = Depends(get_db)):
 @router.post("/organizations/import", response_model=ImportResult)
 async def import_organizations(
     file: UploadFile = File(...),
+    user: User = Depends(require_central_admin),
     db: AsyncSession = Depends(get_db),
 ):
     """Import organizations from CSV file.
@@ -255,8 +256,14 @@ async def get_organization(org_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/organizations", status_code=201, response_model=OrganizationCreateResponse)
-async def create_organization(data: OrganizationCreate, db: AsyncSession = Depends(get_db)):
-    """Create a new organization."""
+async def create_organization(
+    data: OrganizationCreate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Create a new organization. Branch admin สร้างได้เฉพาะ org ในสาขาที่ดูแล."""
+    if data.branch_id:
+        check_branch_access(user, data.branch_id)
     existing = await db.execute(select(Organization).where(Organization.id == data.id))
     if existing.scalar_one_or_none():
         raise HTTPException(
@@ -295,9 +302,10 @@ async def create_organization(data: OrganizationCreate, db: AsyncSession = Depen
 async def update_organization(
     org_id: str,
     data: OrganizationCreate,
+    user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Update an existing organization."""
+    """Update an existing organization. ต้องมีสิทธิ์ทั้ง branch เดิม + branch ใหม่."""
     result = await db.execute(select(Organization).where(Organization.id == org_id))
     org = result.scalar_one_or_none()
     if not org:
@@ -305,6 +313,10 @@ async def update_organization(
             status_code=404,
             detail={"error": "NOT_FOUND", "message": "ไม่พบองค์กร"},
         )
+    if org.branch_id:
+        check_branch_access(user, org.branch_id)
+    if data.branch_id and data.branch_id != org.branch_id:
+        check_branch_access(user, data.branch_id)
 
     org.name = data.name
     org.org_type = data.org_type

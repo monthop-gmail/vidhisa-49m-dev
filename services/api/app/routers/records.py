@@ -10,7 +10,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.anti_fraud import validate_record
-from app.auth import get_current_user_optional, scoped_branch_filter
+from app.auth import get_current_user, get_current_user_optional, require_central_admin, scoped_branch_filter
+from app.branch_auth import check_branch_access
 from app.database import get_db
 from app.events import publish
 from app.models import Branch, Organization, Participant, Record, User
@@ -131,6 +132,7 @@ async def export_records(
 @router.post("/records/import")
 async def import_records(
     file: UploadFile = File(...),
+    user: User = Depends(require_central_admin),
     db: AsyncSession = Depends(get_db),
 ):
     """Import records from CSV. Upsert by branch_id + org_id + name + date."""
@@ -230,11 +232,16 @@ async def import_records(
 
 
 @router.post("/records", response_model=RecordResponse, status_code=201)
-async def create_record(data: RecordCreate, db: AsyncSession = Depends(get_db)):
+async def create_record(
+    data: RecordCreate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Create a new meditation record.
 
     Validates against anti-fraud rules and publishes an event on success.
     """
+    check_branch_access(user, data.branch_id)
     # Validate: bulk ต้องมี org_id, individual ต้องมี participant_id
     if data.type == "bulk":
         if not data.org_id:
@@ -347,7 +354,12 @@ async def create_record(data: RecordCreate, db: AsyncSession = Depends(get_db)):
 
 
 @router.patch("/records/{record_id}/approve", response_model=StatusResponse)
-async def approve_record(record_id: int, data: ApproveRequest, db: AsyncSession = Depends(get_db)):
+async def approve_record(
+    record_id: int,
+    data: ApproveRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Approve a pending meditation record."""
     result = await db.execute(select(Record).where(Record.id == record_id))
     record = result.scalar_one_or_none()
@@ -356,6 +368,8 @@ async def approve_record(record_id: int, data: ApproveRequest, db: AsyncSession 
             status_code=404,
             detail={"error": "NOT_FOUND", "message": "ไม่พบรายการ"},
         )
+    if record.branch_id:
+        check_branch_access(user, record.branch_id)
 
     record.status = "approved"
     record.approved_by = data.approved_by
@@ -365,7 +379,12 @@ async def approve_record(record_id: int, data: ApproveRequest, db: AsyncSession 
 
 
 @router.patch("/records/{record_id}/reject", response_model=StatusResponse)
-async def reject_record(record_id: int, data: RejectRequest, db: AsyncSession = Depends(get_db)):
+async def reject_record(
+    record_id: int,
+    data: RejectRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Reject a pending meditation record."""
     result = await db.execute(select(Record).where(Record.id == record_id))
     record = result.scalar_one_or_none()
@@ -374,6 +393,8 @@ async def reject_record(record_id: int, data: RejectRequest, db: AsyncSession = 
             status_code=404,
             detail={"error": "NOT_FOUND", "message": "ไม่พบรายการ"},
         )
+    if record.branch_id:
+        check_branch_access(user, record.branch_id)
 
     record.status = "rejected"
     record.flags = (record.flags or []) + [f"rejected: {data.reason}"]

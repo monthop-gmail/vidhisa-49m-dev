@@ -8,7 +8,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import get_current_user, get_current_user_optional, scoped_branch_filter
+from app.auth import get_current_user, get_current_user_optional, require_central_admin, scoped_branch_filter
 from app.branch_auth import check_branch_access
 from app.database import get_db
 from app.models import Branch, BranchGroup, Record, User
@@ -93,7 +93,11 @@ async def export_branches(db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/branches/import", response_model=ImportResult)
-async def import_branches(file: UploadFile = File(...), db: AsyncSession = Depends(get_db)):
+async def import_branches(
+    file: UploadFile = File(...),
+    user: User = Depends(require_central_admin),
+    db: AsyncSession = Depends(get_db),
+):
     """Import branches from CSV file.
 
     Creates new branches or updates existing ones based on ID.
@@ -244,8 +248,12 @@ async def get_branch_view_link(
 
 
 @router.post("/branches", status_code=201, response_model=BranchCreateResponse)
-async def create_branch(data: dict, db: AsyncSession = Depends(get_db)):
-    """Create a new branch."""
+async def create_branch(
+    data: dict,
+    user: User = Depends(require_central_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Create a new branch. Central admin เท่านั้น."""
     branch_id = data.get("id", "").strip()
     name = data.get("name", "").strip()
     if not branch_id or not name:

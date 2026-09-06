@@ -95,6 +95,7 @@ async def export_participants(
 @router.post("/participants/import", response_model=ImportResult)
 async def import_participants(
     file: UploadFile = File(...),
+    user: User = Depends(require_central_admin),
     db: AsyncSession = Depends(get_db),
 ):
     """Import participants from CSV. Creates new records based on branch_id + name."""
@@ -509,8 +510,13 @@ async def get_participant(participant_id: int, db: AsyncSession = Depends(get_db
 
 
 @router.post("/participants", status_code=201)
-async def create_participant(data: ParticipantCreate, db: AsyncSession = Depends(get_db)):
+async def create_participant(
+    data: ParticipantCreate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Register a new individual participant. 1 คน = 1 สาขา (ชื่อ+นามสกุลซ้ำไม่ได้)."""
+    check_branch_access(user, data.branch_id)
     # Check duplicate: ชื่อ+นามสกุลเดียวกัน ไม่ว่าสาขาไหน
     dup_stmt = select(Participant).where(
         Participant.first_name == data.first_name,
@@ -552,12 +558,22 @@ async def create_participant(data: ParticipantCreate, db: AsyncSession = Depends
 
 
 @router.put("/participants/{participant_id}")
-async def update_participant(participant_id: int, data: ParticipantCreate, db: AsyncSession = Depends(get_db)):
+async def update_participant(
+    participant_id: int,
+    data: ParticipantCreate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Update participant details."""
     result = await db.execute(select(Participant).where(Participant.id == participant_id))
     p = result.scalar_one_or_none()
     if not p:
         raise HTTPException(status_code=404, detail={"error": "NOT_FOUND", "message": "ไม่พบผู้เข้าร่วม"})
+    # ตรวจสิทธิ์ทั้ง branch เดิม + branch ใหม่ (กัน branch admin ย้าย participant ไปสาขาที่ไม่ได้ดูแล)
+    if p.branch_id:
+        check_branch_access(user, p.branch_id)
+    if data.branch_id and data.branch_id != p.branch_id:
+        check_branch_access(user, data.branch_id)
 
     # ถ้าเปลี่ยน member_code — เช็คว่าไม่ซ้ำในสาขาเดียวกัน (approved เท่านั้น)
     new_code = (data.member_code or "").strip() or None
@@ -594,8 +610,13 @@ async def update_participant(participant_id: int, data: ParticipantCreate, db: A
 
 
 @router.patch("/participants/{participant_id}/transfer")
-async def transfer_participant(participant_id: int, data: dict, db: AsyncSession = Depends(get_db)):
-    """Transfer participant to a different branch."""
+async def transfer_participant(
+    participant_id: int,
+    data: dict,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Transfer participant to a different branch. ต้องมีสิทธิ์ทั้งสาขาเก่า+ใหม่."""
     new_branch = (data.get("branch_id") or "").strip()
     if not new_branch:
         raise HTTPException(status_code=400, detail={"error": "MISSING_BRANCH", "message": "กรุณาระบุ branch_id ใหม่"})
@@ -611,6 +632,9 @@ async def transfer_participant(participant_id: int, data: dict, db: AsyncSession
         raise HTTPException(status_code=404, detail={"error": "NOT_FOUND", "message": "ไม่พบผู้เข้าร่วม"})
 
     old_branch = p.branch_id
+    if old_branch:
+        check_branch_access(user, old_branch)
+    check_branch_access(user, new_branch)
     p.branch_id = new_branch
     await db.commit()
     return {
