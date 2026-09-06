@@ -1,0 +1,33 @@
+name: One-time backup .env from GCP VM
+
+# ⚠️ WORKFLOW ชั่วคราว — ใช้ครั้งเดียวเพื่อ backup .env
+# หลังจากใช้แล้ว ให้ลบไฟล์นี้ออก (จะ commit ลบให้อัตโนมัติ)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  backup:
+    name: SCP .env from VM → GitHub artifact
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup SSH key
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.GCP_VM_SSH_KEY }}" > ~/.ssh/gcp_key
+          chmod 600 ~/.ssh/gcp_key
+          ssh-keyscan -H ${{ secrets.GCP_VM_HOST }} >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: SCP .env from remote
+        run: |
+          mkdir -p backup
+          scp -i ~/.ssh/gcp_key ${{ secrets.GCP_VM_USER }}@${{ secrets.GCP_VM_HOST }}:/root/vidhisa-49m-dev/.env backup/env-prod.txt
+          echo "backup size:"
+          ls -la backup/
+
+      - name: Upload as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: env-backup-prod
+          path: backup/env-prod.txt
+          retention-days: 7
