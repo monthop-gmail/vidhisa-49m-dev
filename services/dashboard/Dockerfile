@@ -20,3 +20,5 @@ COPY dashboard/html/ /usr/share/nginx/html/
 COPY --from=admin-build /build/dist/ /usr/share/nginx/html/admin-ui/
 COPY --from=me-build /build/dist/ /usr/share/nginx/html/me-ui/
 COPY dashboard/nginx.conf /etc/nginx/conf.d/default.conf
+# HTTP Basic Auth สำหรับ /adminer/ path
+COPY dashboard/adminer.htpasswd /etc/nginx/adminer.htpasswd
