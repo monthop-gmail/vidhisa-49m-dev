@@ -524,15 +524,23 @@ data: approved
 - `GET /api/closing/summary` — ภาพรวม: นาทีรวม (วิธีนับเดียวกับ `/api/stats/total`) แยกรายบุคคล / รายกลุ่มของสาขา (`-00`) / หน่วยงานภายนอก, จำนวนสาขา หน่วยงาน ผู้ร่วม
 - `GET /api/closing/readiness` — รายการตรวจก่อนปิด คืน `ready` + `checks[]` (`key`, `label`, `count`, `minutes`, `severity`, `hint`)
   - `severity`: `ok` (count = 0) | `blocker` | `warning` | `decision` | `info` — `ready = false` เมื่อมี `blocker`
-  - keys: `pending_records` (blocker), `out_of_window_dates`, `future_dates`, `over_daily_cap`, `duplicate_individual_records`, `duplicate_bulk_records`, `bulk_over_registered`, `duplicate_people_cross_branch`, `duplicate_people_same_branch`, `blocked_cross_branch`, `participants_without_records`, `placeholder_names`, `sync_failing_branches`
-- `GET /api/closing/duplicates?scope=all|cross_branch|same_branch` — กลุ่ม participant (approved) ที่ชื่อ-นามสกุลตรงกัน
-  - เทียบด้วย `person_key`: ต่อชื่อ+นามสกุล ตัดคำนำหน้า ช่องว่าง จุด ขีด และอักขระล่องหน (ต้องยาว ≥ 6 ตัวอักษร)
-  - ต่อกลุ่ม: `combined_minutes` (รวมตรงๆ), `combined_minutes_capped` (รวมแบบไม่เกินเพดานต่อวัน), `combined_days`, `overlap_days` (วันที่มีบันทึกจากมากกว่า 1 รายการลงทะเบียน), `members[]`
-  - `scope` ไม่ถูกต้อง → 400 `INVALID_SCOPE`
+  - keys: `pending_records` (blocker), `similar_names`, `out_of_window_dates`, `future_dates`, `over_daily_cap`, `duplicate_individual_records`, `duplicate_bulk_records`, `bulk_over_registered`, `duplicate_people_cross_branch`, `duplicate_people_same_branch`, `blocked_cross_branch`, `participants_without_records`, `placeholder_names`, `sync_failing_branches`
+- `GET /api/closing/duplicates?scope=all|cross_branch|same_branch&confidence=exact|similar|all` — กลุ่ม participant (approved) ที่น่าจะเป็นคนเดียวกัน
+  - `confidence=exact` (ค่าเริ่มต้น): `person_key` ตรงกัน — ต่อชื่อ+นามสกุล ตัดคำนำหน้า ช่องว่าง จุด ขีด และอักขระล่องหน (ต้องยาว ≥ 6 ตัวอักษร)
+  - `confidence=similar`: `person_key` ต่างกันพอดี 1 ตัวอักษร (แทนที่/เพิ่ม/ขาด) ต่อกันเป็นทอดได้ · เฉพาะคีย์ยาว ≥ 8 และไม่มีตัวเลข · **ต้องให้สาขายืนยัน** อาจเป็นคนละคน · กลุ่มรวมทุกรายการของคีย์ที่เกี่ยวข้อง จึงอาจซ้ำกับกลุ่ม exact
+  - ต่อกลุ่ม: `confidence`, `scope`, `combined_minutes` (รวมตรงๆ), `combined_minutes_capped` (รวมแบบไม่เกินเพดานต่อวัน), `combined_days`, `overlap_days` (วันที่มีบันทึกจากมากกว่า 1 รายการลงทะเบียน), `members[]`
+  - ค่าไม่ถูกต้อง → 400 `INVALID_SCOPE` / `INVALID_CONFIDENCE`
+- `GET /api/closing/impact` — สรุปรายสาขาสำหรับใช้คุยก่อนตัดสิน คืน `branches[]` + `totals`
+  - `cross_branch_people` / `cross_branch_minutes`: รายการของสาขานี้ที่อยู่ในกลุ่มชื่อตรงกันข้ามสาขา และนาทีของรายการนั้นในสาขานี้
+  - `similar_people` / `similar_minutes`: เหมือนกัน สำหรับกลุ่มสะกดใกล้เคียงข้ามสาขา
+  - `same_branch_groups` / `same_branch_extra_rows`: กลุ่มชื่อซ้ำในสาขา และจำนวนรายการที่เกินมา (= ใบประกาศที่จะซ้ำถ้าไม่รวม)
+  - `blocked_people` / `blocked_days` / `blocked_minutes`: คนที่กรอกใน sheet ของสาขานี้แต่ไม่ถูกนับ
+  - `registered_here_blocked_elsewhere_people` / `_minutes`: คนที่ลงทะเบียนที่สาขานี้แต่ไปกรอกที่สาขาอื่น
+  - เป็นยอด "ที่เกี่ยวข้อง" ไม่ใช่ยอดที่จะย้าย — ยังไม่มีข้อตกลงว่ารวมแล้วนาทีอยู่สาขาใด
 - `GET /api/closing/blocked` — คนที่กรอกใน Google Sheet ของสาขาหนึ่งแต่ sync ไม่นับ เพราะชื่อลงทะเบียนอยู่สาขาอื่น
   - `source = "table"`: อ่านจากตาราง `sync_blocked_rows` (ครบทุกแถว) ต่อรายการมี `days`, `minutes`, `first_date`, `last_date`, `registered_minutes`
   - `source = "sync_log"`: ตารางยังว่าง (ยังไม่มีรอบ sync หลังติดตั้ง) → ถอยไปอ่าน sync log `record_ind` ล่าสุดของแต่ละสาขา ได้เฉพาะ `blocked_rows` และอาจไม่ครบ (log เก็บ error สูงสุด 100 รายการต่อรอบ → `truncated_branches`)
-- `GET /api/closing/export/{kind}` — CSV (UTF-8 BOM), `kind`: `branches` | `organizations` | `participants` | `duplicates` | `blocked` — อื่นๆ → 404 `UNKNOWN_EXPORT`
+- `GET /api/closing/export/{kind}` — CSV (UTF-8 BOM), `kind`: `branches` | `organizations` | `participants` | `duplicates` | `blocked` | `impact` — อื่นๆ → 404 `UNKNOWN_EXPORT`
   - `participants`: หนึ่งแถวต่อหนึ่งรายการลงทะเบียน มี `minutes` (ตามระบบ), `minutes_in_window_capped`, `minutes_out_of_window`, `days_over_cap`, `duplicate_status`
 
 ### ตาราง `sync_blocked_rows` — แถวที่ถูกกันข้ามสาขาตอน sync (`ggs.py`)

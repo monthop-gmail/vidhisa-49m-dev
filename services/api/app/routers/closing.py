@@ -32,6 +32,7 @@ _INVISIBLE_RE = re.compile(r"[\u200b-\u200d\ufeff\u00a0]")
 _SEPARATOR_RE = re.compile(r"[\s.\-]+")
 _BLOCKED_RE = re.compile(r"^แถว \d+: '(.+)' ลงทะเบียนในสาขา (B\d+) แล้ว")
 _MIN_KEY_LENGTH = 6
+_MIN_SIMILAR_LENGTH = 8
 
 _WINDOW = {"start": START_DATE, "end": DEADLINE, "cap": MAX_DAILY_MINUTES}
 
@@ -111,8 +112,8 @@ async def closing_summary(
 # ─── ตรวจความพร้อม ────────────────────────────────────────────────────────────
 
 
-async def _duplicate_groups(db: AsyncSession) -> list[dict[str, Any]]:
-    """จัดกลุ่ม participant (approved) ที่ชื่อ-นามสกุลตรงกัน พร้อมยอดถ้ารวม."""
+async def _person_rows(db: AsyncSession) -> list[Any]:
+    """participant (approved) ทุกคน พร้อมยอดรายบุคคลของตัวเอง."""
     rows = (
         await db.execute(
             text("""
@@ -135,17 +136,83 @@ async def _duplicate_groups(db: AsyncSession) -> list[dict[str, Any]]:
             _WINDOW,
         )
     ).all()
+    return list(rows)
 
-    by_key: dict[str, list[Any]] = defaultdict(list)
+
+def _exact_buckets(rows: list[Any]) -> dict[str, list[Any]]:
+    """จัด participant ตาม person_key (ข้ามคีย์ที่สั้นเกินจะเชื่อได้)."""
+    buckets: dict[str, list[Any]] = defaultdict(list)
     for r in rows:
         key = person_key(r.first_name, r.last_name)
         if len(key) >= _MIN_KEY_LENGTH:
-            by_key[key].append(r)
-    groups = {k: v for k, v in by_key.items() if len(v) > 1}
+            buckets[key].append(r)
+    return buckets
+
+
+def _within_one_edit(a: str, b: str) -> bool:
+    """True เมื่อ a กับ b ต่างกันพอดี 1 ตัวอักษร (แทนที่ / เพิ่ม / ขาด)."""
+    if a == b or abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) > len(b):
+        a, b = b, a
+    i = 0
+    while i < len(a) and a[i] == b[i]:
+        i += 1
+    return a[i + 1 :] == b[i + 1 :] if len(a) == len(b) else a[i:] == b[i + 1 :]
+
+
+def _similar_components(keys: list[str]) -> list[list[str]]:
+    """กลุ่มของ person_key ที่สะกดต่างกัน 1 ตัวอักษร (ต่อกันเป็นทอดได้).
+
+    ใช้ดัชนี "ลบทีละตัวอักษร": สองคำที่ต่างกัน 1 ตัวอักษรจะมีรูปที่ลบแล้วตรงกันอย่างน้อยหนึ่งรูป
+    จึงไม่ต้องเทียบทุกคู่ · ข้ามคีย์สั้นและคีย์ที่มีตัวเลข (ชื่อชั่วคราวอย่าง 'ตัวเลือก 43' ต่างกันแค่เลข)
+    """
+    eligible = [k for k in keys if len(k) >= _MIN_SIMILAR_LENGTH and not any(ch.isdigit() for ch in k)]
+    index: dict[str, list[str]] = defaultdict(list)
+    for key in eligible:
+        index[key].append(key)
+        for pos in range(len(key)):
+            index[key[:pos] + key[pos + 1 :]].append(key)
+
+    parent = {k: k for k in eligible}
+
+    def find(k: str) -> str:
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+
+    for candidates in index.values():
+        distinct = sorted(set(candidates))
+        for a_pos, a in enumerate(distinct):
+            for b in distinct[a_pos + 1 :]:
+                if _within_one_edit(a, b):
+                    parent[find(b)] = find(a)
+
+    components: dict[str, list[str]] = defaultdict(list)
+    for key in eligible:
+        components[find(key)].append(key)
+    return [sorted(c) for c in components.values() if len(c) > 1]
+
+
+async def _duplicate_groups(db: AsyncSession, confidence: str = "exact") -> list[dict[str, Any]]:
+    """กลุ่ม participant ที่น่าจะเป็นคนเดียวกัน พร้อมยอดถ้ารวม.
+
+    confidence: 'exact' = ชื่อ-นามสกุลตรงกัน · 'similar' = สะกดต่างกัน 1 ตัวอักษร (ต้องให้สาขายืนยัน) · 'all'
+    กลุ่ม similar รวมทุกรายการของคีย์ที่เกี่ยวข้อง จึงอาจมีรายการเดียวกับกลุ่ม exact ได้
+    """
+    buckets = _exact_buckets(await _person_rows(db))
+    groups: dict[str, tuple[list[Any], str]] = {}
+    if confidence in ("exact", "all"):
+        groups.update({k: (v, "exact") for k, v in buckets.items() if len(v) > 1})
+    if confidence in ("similar", "all"):
+        for component in _similar_components(list(buckets)):
+            members = [r for key in component for r in buckets[key]]
+            groups["~" + component[0]] = (members, "similar")
     if not groups:
         return []
 
-    pid_to_key = {r.id: k for k, members in groups.items() for r in members}
+    pid_to_key = {r.id: k for k, (members, _confidence) in groups.items() for r in members}
     day_rows = (
         await db.execute(
             text("""
@@ -164,12 +231,13 @@ async def _duplicate_groups(db: AsyncSession) -> list[dict[str, Any]]:
         cell[1] += 1
 
     out = []
-    for key, members in groups.items():
+    for key, (members, confidence) in groups.items():
         days = per_day.get(key, {})
         branch_ids = sorted({m.branch_id for m in members})
         out.append(
             {
                 "key": key,
+                "confidence": confidence,
                 "scope": "cross_branch" if len(branch_ids) > 1 else "same_branch",
                 "branch_ids": branch_ids,
                 "combined_minutes": sum(int(m.minutes) for m in members),
@@ -194,7 +262,7 @@ async def _duplicate_groups(db: AsyncSession) -> list[dict[str, Any]]:
                 ],
             }
         )
-    out.sort(key=lambda g: (g["scope"] != "cross_branch", g["key"]))
+    out.sort(key=lambda g: (g["confidence"] != "exact", g["scope"] != "cross_branch", g["key"]))
     return out
 
 
@@ -374,6 +442,7 @@ async def closing_readiness(
     groups = await _duplicate_groups(db)
     cross = [g for g in groups if g["scope"] == "cross_branch"]
     same = [g for g in groups if g["scope"] == "same_branch"]
+    similar = await _duplicate_groups(db, "similar")
     blocked = await _blocked_rows(db)
 
     def check(key: str, label: str, count: int, minutes: int | None, severity: str, hint: str) -> dict[str, Any]:
@@ -446,6 +515,14 @@ async def closing_readiness(
             "ถ้าไม่รวมจะได้ใบประกาศซ้ำ",
         ),
         check(
+            "similar_names",
+            "ชื่อ-สกุลสะกดต่างกัน 1 ตัวอักษร (กลุ่ม)",
+            len(similar),
+            sum(g["combined_minutes"] for g in similar),
+            "decision",
+            "อาจเป็นคนเดียวกัน — ต้องให้สาขายืนยันก่อนรวม",
+        ),
+        check(
             "blocked_cross_branch",
             "ถูกกันตอน sync เพราะชื่ออยู่สาขาอื่น (คน-สาขา)",
             len(blocked["items"]),
@@ -478,19 +555,90 @@ async def closing_readiness(
 @router.get("/closing/duplicates")
 async def closing_duplicates(
     scope: str = "all",
+    confidence: str = "exact",
     user: User = Depends(require_central_admin),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """กลุ่มคนที่ชื่อ-นามสกุลตรงกัน. scope: all | cross_branch | same_branch."""
+    """กลุ่มคนที่น่าจะเป็นคนเดียวกัน.
+
+    scope: all | cross_branch | same_branch · confidence: exact (ค่าเริ่มต้น) | similar | all
+    """
     if scope not in ("all", "cross_branch", "same_branch"):
         raise HTTPException(
             status_code=400,
             detail={"error": "INVALID_SCOPE", "message": "scope ต้องเป็น all, cross_branch หรือ same_branch"},
         )
-    groups = await _duplicate_groups(db)
+    if confidence not in ("exact", "similar", "all"):
+        raise HTTPException(
+            status_code=400,
+            detail={"error": "INVALID_CONFIDENCE", "message": "confidence ต้องเป็น exact, similar หรือ all"},
+        )
+    groups = await _duplicate_groups(db, confidence)
     if scope != "all":
         groups = [g for g in groups if g["scope"] == scope]
     return {"daily_cap": MAX_DAILY_MINUTES, "count": len(groups), "groups": groups}
+
+
+async def _branch_impact(db: AsyncSession) -> list[dict[str, Any]]:
+    """สรุปรายสาขา: มีคน/นาทีเท่าไรที่เกี่ยวกับการรวมคนซ้ำและแถวที่ถูกกัน.
+
+    เป็นยอด "ที่เกี่ยวข้อง" ไม่ใช่ยอดที่จะย้าย — ยังไม่มีข้อตกลงว่าเมื่อรวมแล้วนาทีจะไปอยู่สาขาใด
+    """
+    names = dict((await db.execute(text("SELECT id, name FROM branches"))).all())
+    zero = {
+        "cross_branch_people": 0,
+        "cross_branch_minutes": 0,
+        "similar_people": 0,
+        "similar_minutes": 0,
+        "same_branch_groups": 0,
+        "same_branch_extra_rows": 0,
+        "blocked_people": 0,
+        "blocked_days": 0,
+        "blocked_minutes": 0,
+        "registered_here_blocked_elsewhere_people": 0,
+        "registered_here_blocked_elsewhere_minutes": 0,
+    }
+    impact: dict[str, dict[str, int]] = defaultdict(lambda: dict(zero))
+
+    for g in await _duplicate_groups(db, "all"):
+        if g["confidence"] == "exact" and g["scope"] == "same_branch":
+            row = impact[g["branch_ids"][0]]
+            row["same_branch_groups"] += 1
+            row["same_branch_extra_rows"] += len(g["members"]) - 1
+            continue
+        if g["scope"] != "cross_branch":
+            continue  # สะกดใกล้เคียงในสาขาเดียวกัน — ดูได้ในแท็บคนซ้ำ ไม่นับเป็นผลกระทบข้ามสาขา
+        prefix = "cross_branch" if g["confidence"] == "exact" else "similar"
+        for m in g["members"]:
+            impact[m["branch_id"]][f"{prefix}_people"] += 1
+            impact[m["branch_id"]][f"{prefix}_minutes"] += m["minutes"]
+
+    blocked = await _blocked_rows(db)
+    for item in blocked["items"]:
+        row = impact[item["sheet_branch_id"]]
+        row["blocked_people"] += 1
+        row["blocked_days"] += item["days"] or item["blocked_rows"]
+        row["blocked_minutes"] += item["minutes"] or 0
+        reg = impact[item["registered_branch_id"]]
+        reg["registered_here_blocked_elsewhere_people"] += 1
+        reg["registered_here_blocked_elsewhere_minutes"] += item["minutes"] or 0
+
+    return [{"branch_id": bid, "branch_name": names.get(bid), **row} for bid, row in sorted(impact.items())]
+
+
+@router.get("/closing/impact")
+async def closing_impact(
+    user: User = Depends(require_central_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """ผลกระทบรายสาขาของการรวมคนซ้ำและแถวที่ถูกกัน — ตัวเลขสำหรับใช้คุยก่อนตัดสิน."""
+    branches = await _branch_impact(db)
+    totals = (
+        {k: sum(b[k] for b in branches) for k in branches[0] if k not in ("branch_id", "branch_name")}
+        if branches
+        else {}
+    )
+    return {"count": len(branches), "totals": totals, "branches": branches}
 
 
 @router.get("/closing/blocked")
@@ -583,6 +731,7 @@ _PARTICIPANT_SQL = """
 """
 
 _SCOPE_LABEL = {"cross_branch": "ข้ามสาขา", "same_branch": "ในสาขาเดียวกัน"}
+_CONFIDENCE_LABEL = {"exact": "ชื่อตรงกัน", "similar": "สะกดใกล้เคียง (ต้องยืนยัน)"}
 
 
 def _csv_response(filename: str, header: list[str], rows: list[list[Any]]) -> StreamingResponse:
@@ -606,7 +755,7 @@ async def closing_export(
     user: User = Depends(require_central_admin),
     db: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
-    """ส่งออก CSV: branches | organizations | participants | duplicates | blocked."""
+    """ส่งออก CSV: branches | organizations | participants | duplicates | blocked | impact."""
     if kind in ("branches", "organizations"):
         result = await db.execute(text(_BRANCH_SQL if kind == "branches" else _ORG_SQL), _WINDOW)
         return _csv_response(f"closing-{kind}.csv", list(result.keys()), [list(r) for r in result.all()])
@@ -620,9 +769,10 @@ async def closing_export(
         return _csv_response("closing-participants.csv", header, rows)
 
     if kind == "duplicates":
-        groups = await _duplicate_groups(db)
+        groups = await _duplicate_groups(db, "all")
         header = [
             "group_no",
+            "confidence",
             "scope",
             "branch_id",
             "branch_name",
@@ -642,6 +792,7 @@ async def closing_export(
         rows = [
             [
                 no,
+                _CONFIDENCE_LABEL[g["confidence"]],
                 _SCOPE_LABEL[g["scope"]],
                 m["branch_id"],
                 m["branch_name"],
@@ -662,6 +813,11 @@ async def closing_export(
             for m in g["members"]
         ]
         return _csv_response("closing-duplicates.csv", header, rows)
+
+    if kind == "impact":
+        branches = await _branch_impact(db)
+        header = list(branches[0]) if branches else ["branch_id", "branch_name"]
+        return _csv_response("closing-impact.csv", header, [[b[h] for h in header] for b in branches])
 
     if kind == "blocked":
         data = await _blocked_rows(db)
@@ -685,6 +841,6 @@ async def closing_export(
         status_code=404,
         detail={
             "error": "UNKNOWN_EXPORT",
-            "message": "kind ต้องเป็น branches, organizations, participants, duplicates หรือ blocked",
+            "message": "kind ต้องเป็น branches, organizations, participants, duplicates, blocked หรือ impact",
         },
     )
