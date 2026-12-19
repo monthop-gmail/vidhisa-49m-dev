@@ -18,6 +18,7 @@ from app.routers import (
     branch_view,
     branches,
     closing,
+    closing_actions,
     enrollments,
     feed,
     ggs,
@@ -111,6 +112,45 @@ async def _ensure_sync_blocked_rows_table() -> None:
         await db.commit()
 
 
+async def _ensure_closing_actions_tables() -> None:
+    """Idempotent: สร้าง person_links + closing_actions ถ้ายังไม่มี (ตรงกับ services/db/init/09-closing-actions.sql)."""
+    from sqlalchemy import text
+    from app.database import async_session
+    ddl = """
+    CREATE TABLE IF NOT EXISTS person_links (
+        id              BIGSERIAL PRIMARY KEY,
+        group_key       VARCHAR(40) NOT NULL,
+        participant_id  INTEGER NOT NULL REFERENCES participants(id),
+        reference       TEXT NOT NULL,
+        note            TEXT,
+        created_by      VARCHAR(100) NOT NULL,
+        created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        cancelled_at    TIMESTAMPTZ,
+        cancelled_by    VARCHAR(100)
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_person_links_active_participant
+        ON person_links(participant_id) WHERE cancelled_at IS NULL;
+    CREATE INDEX IF NOT EXISTS idx_person_links_group ON person_links(group_key);
+
+    CREATE TABLE IF NOT EXISTS closing_actions (
+        id          BIGSERIAL PRIMARY KEY,
+        action      VARCHAR(40) NOT NULL,
+        reference   TEXT NOT NULL,
+        note        TEXT,
+        detail      JSONB NOT NULL,
+        created_by  VARCHAR(100) NOT NULL,
+        created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        undone_at   TIMESTAMPTZ,
+        undone_by   VARCHAR(100)
+    )
+    """
+    async with async_session() as db:
+        for stmt in [s.strip() for s in ddl.split(";") if s.strip()]:
+            await db.execute(text(stmt))
+        await db.commit()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     try:
@@ -121,6 +161,10 @@ async def lifespan(_app: FastAPI):
         await _ensure_sync_blocked_rows_table()
     except Exception as exc:
         log.exception("sync_blocked_rows bootstrap failed: %s", exc)
+    try:
+        await _ensure_closing_actions_tables()
+    except Exception as exc:
+        log.exception("closing actions bootstrap failed: %s", exc)
     task = asyncio.create_task(_auto_sync_loop()) if AUTO_SYNC_ENABLED else None
     try:
         yield
@@ -187,6 +231,7 @@ app.include_router(ggs.router, prefix="/api")
 app.include_router(sse.router, prefix="/api")
 app.include_router(branch_view.router, prefix="/api")
 app.include_router(closing.router, prefix="/api")
+app.include_router(closing_actions.router, prefix="/api")
 
 
 @app.get("/api/healthz")

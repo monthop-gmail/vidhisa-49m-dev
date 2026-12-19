@@ -1,6 +1,6 @@
 """Project closing API — ตรวจความพร้อมก่อนปิดโครงการ + สรุป/ส่งออกให้ทีมออกใบประกาศ.
 
-ทุก endpoint ในไฟล์นี้ **อ่านอย่างเดียว** (ไม่มีการแก้ข้อมูล) และจำกัดเฉพาะ central admin
+ทุก endpoint ในไฟล์นี้ **อ่านอย่างเดียว** (การดำเนินการที่แก้ข้อมูลอยู่ใน closing_actions.py) และจำกัดเฉพาะ central admin
 เพราะผลลัพธ์มีชื่อ-นามสกุลผู้เข้าร่วมทุกสาขา
 """
 
@@ -20,6 +20,7 @@ from app.auth import require_central_admin
 from app.config import DEADLINE, MAX_DAILY_MINUTES, START_DATE, TARGET_MINUTES
 from app.database import get_db
 from app.models import User
+from app.routers.ggs import normalize_name_key
 
 router = APIRouter()
 
@@ -230,6 +231,17 @@ async def _duplicate_groups(db: AsyncSession, confidence: str = "exact") -> list
         cell[0] += int(d.minutes)
         cell[1] += 1
 
+    link_of = dict(
+        (
+            await db.execute(
+                text(
+                    "SELECT participant_id, group_key FROM person_links WHERE cancelled_at IS NULL AND participant_id = ANY(:ids)"
+                ),
+                {"ids": list(pid_to_key)},
+            )
+        ).all()
+    )
+
     out = []
     for key, (members, confidence) in groups.items():
         days = per_day.get(key, {})
@@ -244,6 +256,13 @@ async def _duplicate_groups(db: AsyncSession, confidence: str = "exact") -> list
                 "combined_minutes_capped": sum(min(v[0], MAX_DAILY_MINUTES) for v in days.values()),
                 "combined_days": len(days),
                 "overlap_days": sum(1 for v in days.values() if v[1] > 1),
+                # จับคู่ครบทั้งกลุ่มแล้ว (ทุกรายการอยู่กลุ่มจับคู่เดียวกัน) → รหัสกลุ่ม, ไม่ครบ → None
+                "link_group_key": (
+                    link_of.get(members[0].id) if len({link_of.get(m.id) for m in members}) == 1 else None
+                ),
+                # รวมในสาขาได้เมื่ออยู่สาขาเดียวกันและชื่อตรงกันตามวิธีที่ sync เทียบ
+                "mergeable": len(branch_ids) == 1
+                and len({normalize_name_key(m.first_name or "", m.last_name or "") for m in members}) == 1,
                 "members": [
                     {
                         "participant_id": m.id,
@@ -257,6 +276,7 @@ async def _duplicate_groups(db: AsyncSession, confidence: str = "exact") -> list
                         "days": int(m.days),
                         "first_date": _iso(m.first_date),
                         "last_date": _iso(m.last_date),
+                        "link_group_key": link_of.get(m.id),
                     }
                     for m in members
                 ],
@@ -730,6 +750,70 @@ _PARTICIPANT_SQL = """
     ORDER BY p.branch_id, p.member_code NULLS LAST, p.id
 """
 
+# หนึ่งแถวต่อหนึ่ง "คน": กลุ่มที่จับคู่ไว้ (person_links) นับเป็นคนเดียว · รวมแถวที่ถูกกันตอน sync ของคนนั้น
+# นาทีสำหรับใบประกาศ = ผลรวมรายวันแบบไม่เกินเพดาน (ใช้กับทุกคน ไม่เฉพาะคนที่ถูกรวม)
+_CERTIFICATE_SQL = """
+    WITH person AS (
+      SELECT p.id AS pid, COALESCE(l.group_key, 'p' || p.id) AS person
+      FROM participants p
+      LEFT JOIN person_links l ON l.participant_id = p.id AND l.cancelled_at IS NULL
+      WHERE p.status = 'approved'
+    ),
+    src AS (
+      SELECT pe.person, pe.pid, r.date, r.minutes, FALSE AS blocked
+      FROM records r JOIN person pe ON pe.pid = r.participant_id
+      WHERE r.status = 'approved' AND r.type = 'individual'
+      UNION ALL
+      SELECT pe.person, pe.pid, x.date, x.minutes, TRUE
+      FROM sync_blocked_rows x JOIN person pe ON pe.pid = x.registered_participant_id
+    ),
+    day AS (
+      SELECT person, date, SUM(minutes) AS m, SUM(minutes) FILTER (WHERE blocked) AS bm
+      FROM src GROUP BY person, date
+    ),
+    agg AS (
+      SELECT person, SUM(m) AS minutes_all, SUM(LEAST(m, :cap)) AS certificate_minutes, COUNT(*) AS days,
+             COALESCE(SUM(bm), 0) AS blocked_minutes,
+             COUNT(*) FILTER (WHERE m > :cap) AS days_over_cap,
+             COALESCE(SUM(m) FILTER (WHERE date NOT BETWEEN :start AND :end), 0) AS minutes_out_of_window,
+             MIN(date) FILTER (WHERE date BETWEEN :start AND :end) AS first_date,
+             MAX(date) FILTER (WHERE date BETWEEN :start AND :end) AS last_date
+      FROM day GROUP BY person
+    ),
+    pm AS (
+      SELECT pid, SUM(minutes) AS m FROM src WHERE NOT blocked GROUP BY pid
+    ),
+    member AS (
+      SELECT pe.person, p.id, p.branch_id, b.name AS branch_name, p.member_code, p.prefix,
+             BTRIM(p.first_name) AS first_name, BTRIM(p.last_name) AS last_name,
+             ROW_NUMBER() OVER (PARTITION BY pe.person ORDER BY COALESCE(pm.m, 0) DESC, p.id) AS rn
+      FROM person pe
+      JOIN participants p ON p.id = pe.pid
+      JOIN branches b ON b.id = p.branch_id
+      LEFT JOIN pm ON pm.pid = p.id
+    ),
+    grp AS (
+      SELECT person, COUNT(*) AS linked_registrations,
+             STRING_AGG(DISTINCT branch_id, ' ' ORDER BY branch_id) AS branch_ids,
+             STRING_AGG(id::text, ' ' ORDER BY id) AS participant_ids
+      FROM member GROUP BY person
+    )
+    SELECT m.prefix, m.first_name, m.last_name,
+           m.branch_id AS main_branch_id, m.branch_name AS main_branch_name, m.member_code,
+           COALESCE(a.certificate_minutes, 0) AS certificate_minutes,
+           COALESCE(a.days, 0) AS days, a.first_date, a.last_date,
+           COALESCE(a.minutes_all, 0) AS minutes_before_cap,
+           COALESCE(a.blocked_minutes, 0) AS blocked_minutes_included,
+           COALESCE(a.days_over_cap, 0) AS days_over_cap,
+           COALESCE(a.minutes_out_of_window, 0) AS minutes_out_of_window,
+           g.linked_registrations, g.branch_ids, g.participant_ids
+    FROM member m
+    JOIN grp g ON g.person = m.person
+    LEFT JOIN agg a ON a.person = m.person
+    WHERE m.rn = 1
+    ORDER BY m.branch_id, m.member_code NULLS LAST, m.id
+"""
+
 _SCOPE_LABEL = {"cross_branch": "ข้ามสาขา", "same_branch": "ในสาขาเดียวกัน"}
 _CONFIDENCE_LABEL = {"exact": "ชื่อตรงกัน", "similar": "สะกดใกล้เคียง (ต้องยืนยัน)"}
 
@@ -755,7 +839,7 @@ async def closing_export(
     user: User = Depends(require_central_admin),
     db: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
-    """ส่งออก CSV: branches | organizations | participants | duplicates | blocked | impact."""
+    """ส่งออก CSV: branches | organizations | participants | certificates | duplicates | blocked | impact."""
     if kind in ("branches", "organizations"):
         result = await db.execute(text(_BRANCH_SQL if kind == "branches" else _ORG_SQL), _WINDOW)
         return _csv_response(f"closing-{kind}.csv", list(result.keys()), [list(r) for r in result.all()])
@@ -814,6 +898,23 @@ async def closing_export(
         ]
         return _csv_response("closing-duplicates.csv", header, rows)
 
+    if kind == "certificates":
+        groups = await _duplicate_groups(db)
+        # ชื่อซ้ำที่ยังไม่ได้จับคู่/รวม — ถ้าปล่อยไว้คนเดียวกันจะได้มากกว่า 1 แถว
+        unresolved = {
+            str(m["participant_id"]): _SCOPE_LABEL[g["scope"]]
+            for g in groups
+            if not g["link_group_key"]
+            for m in g["members"]
+        }
+        result = await db.execute(text(_CERTIFICATE_SQL), _WINDOW)
+        header = [*result.keys(), "unresolved_duplicate"]
+        rows = []
+        for r in result.all():
+            flags = {unresolved[i] for i in r.participant_ids.split() if i in unresolved}
+            rows.append([*r, " / ".join(sorted(flags))])
+        return _csv_response("closing-certificates.csv", header, rows)
+
     if kind == "impact":
         branches = await _branch_impact(db)
         header = list(branches[0]) if branches else ["branch_id", "branch_name"]
@@ -841,6 +942,6 @@ async def closing_export(
         status_code=404,
         detail={
             "error": "UNKNOWN_EXPORT",
-            "message": "kind ต้องเป็น branches, organizations, participants, duplicates, blocked หรือ impact",
+            "message": "kind ต้องเป็น branches, organizations, participants, certificates, duplicates, blocked หรือ impact",
         },
     )

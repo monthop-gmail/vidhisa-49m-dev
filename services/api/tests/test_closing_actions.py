@@ -1,0 +1,206 @@
+"""Test: Project closing actions — จับคู่ข้ามสาขา, รวมซ้ำในสาขา, ย้อน, ประวัติ, รายชื่อสำหรับใบประกาศ."""
+import csv
+import io
+import uuid
+
+import httpx
+
+
+def _alpha():
+    return "ca" + uuid.uuid4().hex[:10].translate(str.maketrans("0123456789", "ghijklmnop"))
+
+
+def _participant(client, branch_id, first_name, last_name):
+    r = client.post("/api/participants", json={
+        "branch_id": branch_id, "first_name": first_name, "last_name": last_name, "privacy_accepted": True,
+    })
+    assert r.status_code == 201, r.text
+    pid = r.json()["id"]
+    assert client.patch(f"/api/participants/{pid}/approve").status_code == 200
+    return pid
+
+
+def _rename(client, pid, branch_id, first_name, last_name):
+    r = client.put(f"/api/participants/{pid}", json={
+        "branch_id": branch_id, "first_name": first_name, "last_name": last_name, "privacy_accepted": True,
+    })
+    assert r.status_code == 200, r.text
+
+
+def _record(client, branch_id, pid, date):
+    r = client.post("/api/records", json={
+        "type": "individual", "branch_id": branch_id, "name": _alpha(),
+        "participant_id": pid, "minutes": 5, "date": date,
+    })
+    assert r.status_code == 201, r.text
+    rid = r.json()["id"]
+    assert client.patch(f"/api/records/{rid}/approve", json={"approved_by": "test"}).status_code == 200
+    return rid
+
+
+def _certificates(client):
+    text = client.get("/api/closing/export/certificates").content[3:].decode("utf-8")
+    return list(csv.DictReader(io.StringIO(text)))
+
+
+def _cross_branch_pair(client):
+    """คนเดียวกัน 2 สาขา: B005 ครบ 15 นาทีวันที่ 1, B006 10 นาทีวันที่ 1 + 5 นาทีวันที่ 2."""
+    fn, ln = _alpha(), _alpha()
+    p1 = _participant(client, "B005", fn, ln)
+    p2 = _participant(client, "B006", f"นาย{fn}", ln)
+    for _ in range(3):
+        _record(client, "B005", p1, "2026-07-01")
+    for _ in range(2):
+        _record(client, "B006", p2, "2026-07-01")
+    _record(client, "B006", p2, "2026-07-02")
+    return fn, p1, p2
+
+
+def _same_branch_pair(client):
+    """ชื่อซ้ำในสาขาเดียว (สร้างคนละชื่อแล้วแก้ให้ตรงกัน เพราะ API กันชื่อซ้ำตอนสร้าง)."""
+    fn, ln = _alpha(), _alpha()
+    p1 = _participant(client, "B007", fn, ln)
+    p2 = _participant(client, "B007", fn + "zz", ln)
+    _rename(client, p2, "B007", fn, ln)
+    _record(client, "B007", p1, "2026-07-03")
+    _record(client, "B007", p2, "2026-07-03")
+    _record(client, "B007", p2, "2026-07-04")
+    return fn, p1, p2
+
+
+class TestClosingActionsAuth:
+    def test_requires_login(self, base_url):
+        with httpx.Client(base_url=base_url, timeout=10) as anon:
+            assert anon.get("/api/closing/links").status_code == 401
+            assert anon.get("/api/closing/actions").status_code == 401
+            assert anon.post("/api/closing/links", json={"participant_ids": [1, 2], "reference": "xxx"}).status_code == 401
+            assert anon.post("/api/closing/same-branch-merge", json={"participant_ids": [1, 2]}).status_code == 401
+
+
+class TestPersonLinks:
+    def test_link_makes_one_certificate_row_capped(self, client):
+        fn, p1, p2 = _cross_branch_pair(client)
+        before = [r for r in _certificates(client) if fn in r["first_name"]]
+        assert sorted(int(r["certificate_minutes"]) for r in before) == [15, 15]
+        total_before = client.get("/api/closing/summary").json()["total_minutes"]
+
+        r = client.post("/api/closing/links", json={"participant_ids": [p1, p2], "reference": "ทดสอบ: แจ้งทางไลน์"})
+        assert r.status_code == 201, r.text
+        group_key = r.json()["group_key"]
+
+        after = [r for r in _certificates(client) if fn in r["first_name"]]
+        assert len(after) == 1
+        row = after[0]
+        assert int(row["certificate_minutes"]) == 20  # วันที่ 1 ตัดที่ 15 + วันที่ 2 อีก 5
+        assert int(row["minutes_before_cap"]) == 30
+        assert int(row["days_over_cap"]) == 1
+        assert row["linked_registrations"] == "2"
+        assert row["branch_ids"] == "B005 B006"
+        assert row["unresolved_duplicate"] == ""
+        # จับคู่ไม่แตะยอดรวม
+        assert client.get("/api/closing/summary").json()["total_minutes"] == total_before
+
+        groups = client.get("/api/closing/duplicates", params={"scope": "cross_branch"}).json()["groups"]
+        group = next(g for g in groups if {m["participant_id"] for m in g["members"]} == {p1, p2})
+        assert group["link_group_key"] == group_key
+
+        listed = client.get("/api/closing/links").json()["groups"]
+        mine = next(g for g in listed if g["group_key"] == group_key)
+        assert mine["combined_minutes"] == 30 and mine["combined_minutes_capped"] == 20
+
+        # ซ้ำ → 409
+        again = client.post("/api/closing/links", json={"participant_ids": [p1, p2], "reference": "ซ้ำอีกครั้ง"})
+        assert again.status_code == 409
+        assert again.json()["detail"]["error"] == "ALREADY_LINKED"
+
+        # ยกเลิก → กลับเป็น 2 แถว และมีธงชื่อซ้ำที่ยังไม่จัดการ
+        c = client.post(f"/api/closing/links/{group_key}/cancel", json={"reference": "ทดสอบยกเลิก"})
+        assert c.status_code == 200
+        back = [r for r in _certificates(client) if fn in r["first_name"]]
+        assert len(back) == 2
+        assert all(r["unresolved_duplicate"] == "ข้ามสาขา" for r in back)
+        assert client.post(f"/api/closing/links/{group_key}/cancel", json={"reference": "ยกเลิกซ้ำ"}).status_code == 404
+
+    def test_link_validation(self, client):
+        _fn, p1, p2 = _cross_branch_pair(client)
+        no_ref = client.post("/api/closing/links", json={"participant_ids": [p1, p2]})
+        assert no_ref.status_code == 422
+        one = client.post("/api/closing/links", json={"participant_ids": [p1, p1], "reference": "รายการเดียว"})
+        assert one.status_code == 400
+        missing = client.post("/api/closing/links", json={"participant_ids": [p1, 99999999], "reference": "ไม่มีรหัสนี้"})
+        assert missing.status_code == 404
+        assert missing.json()["detail"]["error"] == "PARTICIPANT_NOT_FOUND"
+
+    def test_same_branch_same_name_must_use_merge(self, client):
+        _fn, p1, p2 = _same_branch_pair(client)
+        r = client.post("/api/closing/links", json={"participant_ids": [p1, p2], "reference": "ควรใช้รวมในสาขา"})
+        assert r.status_code == 400
+        assert r.json()["detail"]["error"] == "SAME_BRANCH_USE_MERGE"
+
+
+class TestSameBranchMerge:
+    def test_dry_run_merge_undo(self, client):
+        fn, p1, p2 = _same_branch_pair(client)
+        total_before = client.get("/api/closing/summary").json()["total_minutes"]
+        body = {"participant_ids": [p1, p2]}
+
+        # dry run (ค่าเริ่มต้น) — ไม่แก้ข้อมูล
+        dry = client.post("/api/closing/same-branch-merge", json=body)
+        assert dry.status_code == 200, dry.text
+        d = dry.json()
+        assert d["dry_run"] is True
+        assert d["keep_id"] == p2  # ไม่มีรหัสสมาชิกทั้งคู่ → id สูงสุด (ตัวที่ sync เลือก)
+        assert d["merged_ids"] == [p1]
+        assert d["records_moved"] == 1 and d["minutes_moved"] == 5 and d["same_day_overlaps"] == 1
+        assert client.get(f"/api/participants/{p1}").json()["status"] == "approved"
+
+        # รวมจริงต้องมี reference
+        no_ref = client.post("/api/closing/same-branch-merge", json={**body, "dry_run": False})
+        assert no_ref.status_code == 400
+        assert no_ref.json()["detail"]["error"] == "REFERENCE_REQUIRED"
+
+        done = client.post("/api/closing/same-branch-merge", json={**body, "dry_run": False, "reference": "ทดสอบรวม"})
+        assert done.status_code == 200, done.text
+        action_id = done.json()["action_id"]
+        assert client.get(f"/api/participants/{p1}").json()["status"] == "rejected"
+        assert client.get("/api/closing/summary").json()["total_minutes"] == total_before  # ไม่ลบ/ไม่แก้นาที
+
+        rows = [r for r in _certificates(client) if r["first_name"] == fn]
+        assert len(rows) == 1
+        assert int(rows[0]["minutes_before_cap"]) == 15 and int(rows[0]["certificate_minutes"]) == 15
+        assert rows[0]["unresolved_duplicate"] == ""
+
+        actions = client.get("/api/closing/actions").json()["actions"]
+        logged = next(a for a in actions if a["id"] == action_id)
+        assert logged["action"] == "same_branch_merge" and logged["can_undo"] is True
+        assert logged["detail"]["records_moved"] == 1 and "moved_records" not in logged["detail"]
+
+        # ย้อน
+        undo = client.post(f"/api/closing/actions/{action_id}/undo", json={"reference": "ทดสอบย้อน"})
+        assert undo.status_code == 200, undo.text
+        assert undo.json()["records_restored"] == 1
+        assert client.get(f"/api/participants/{p1}").json()["status"] == "approved"
+        assert len([r for r in _certificates(client) if r["first_name"] == fn]) == 2
+        assert client.get("/api/closing/summary").json()["total_minutes"] == total_before
+        twice = client.post(f"/api/closing/actions/{action_id}/undo", json={"reference": "ย้อนซ้ำ"})
+        assert twice.status_code == 409
+
+    def test_merge_refuses_other_branch_and_name_mismatch(self, client):
+        _fn, p1, p2 = _cross_branch_pair(client)
+        cross = client.post("/api/closing/same-branch-merge", json={"participant_ids": [p1, p2]})
+        assert cross.status_code == 400
+        assert cross.json()["detail"]["error"] == "NOT_SAME_BRANCH"
+
+        a = _participant(client, "B008", _alpha(), _alpha())
+        b = _participant(client, "B008", _alpha(), _alpha())
+        diff = client.post("/api/closing/same-branch-merge", json={"participant_ids": [a, b]})
+        assert diff.status_code == 400
+        assert diff.json()["detail"]["error"] == "NAME_MISMATCH"
+
+    def test_undo_only_for_merge(self, client):
+        _fn, p1, p2 = _cross_branch_pair(client)
+        link = client.post("/api/closing/links", json={"participant_ids": [p1, p2], "reference": "ทดสอบ undo"}).json()
+        r = client.post(f"/api/closing/actions/{link['action_id']}/undo", json={"reference": "ไม่ควรย้อนได้"})
+        assert r.status_code == 400
+        assert r.json()["detail"]["error"] == "NOT_UNDOABLE"
+        assert client.post("/api/closing/actions/99999999/undo", json={"reference": "ไม่มีรายการ"}).status_code == 404

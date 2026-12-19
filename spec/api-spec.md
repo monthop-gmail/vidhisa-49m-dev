@@ -552,3 +552,42 @@ data: approved
 - ทุกรอบ sync ที่อ่าน sheet ของสาขาได้: แถวที่รอบนี้ไม่ถูกกันแล้วจะถูกลบออก → ตารางตรงกับ sheet ปัจจุบัน
 - ถ้าดึงหรืออ่าน sheet ไม่ได้ แถวเดิมของสาขานั้นคงอยู่
 - สร้างตารางอัตโนมัติตอน API เริ่มทำงาน (`_ensure_sync_blocked_rows_table`) และใน `services/db/init/08-sync-blocked-rows.sql`
+
+### ปิดโครงการ — การดำเนินการที่แก้ข้อมูล (`closing_actions.py`) — central admin เท่านั้น
+
+การอนุมัติรวมคนซ้ำทำนอกระบบ ทุก action จึงบังคับ `reference` (ทำตามคำสั่ง/การแจ้งใด อย่างน้อย 3 ตัวอักษร) และบันทึกลงตาราง `closing_actions`
+
+กติกาที่ตกลงแล้ว (19 ธ.ค. 2569)
+- นาทีสำหรับใบประกาศ = ผลรวมรายวันแบบไม่เกิน `MAX_DAILY_MINUTES` ใช้กับทุกคน
+- คนเดียวกันข้ามสาขา → **จับคู่** (ไม่ย้ายบันทึก ยอดรายสาขาไม่เปลี่ยน)
+- ซ้ำในสาขาเดียวกัน → **รวม** (ย้ายบันทึกไปรายการหลัก)
+- แถวที่ถูกกันตอน sync นับในใบประกาศของคนนั้น · ยังไม่เข้ายอดสาขาใด (รอตัดสิน)
+
+จับคู่ (`person_links`)
+- `GET /api/closing/links?include_cancelled=false` — กลุ่มที่จับคู่ไว้ + `combined_minutes`, `combined_minutes_capped`
+- `POST /api/closing/links` `{participant_ids[2..10], reference, note?}` → 201 `{group_key, participant_ids, action_id}`
+  - 400 `SAME_BRANCH_USE_MERGE` (สาขาเดียวกันและชื่อตรงกัน → ให้ใช้รวม) · 404 `PARTICIPANT_NOT_FOUND` · 409 `ALREADY_LINKED`
+  - ใช้ได้ทั้งข้ามสาขา และในสาขาเดียวกันที่ชื่อสะกดไม่ตรงกัน (รวมไม่ได้)
+- `POST /api/closing/links/{group_key}/cancel` `{reference, note?}` — ยกเลิก (ใส่ `cancelled_at` ไม่ลบแถว) · 404 `LINK_NOT_FOUND`
+
+รวมซ้ำในสาขาเดียวกัน
+- `POST /api/closing/same-branch-merge` `{participant_ids[2..10], keep_id?, reference?, note?, dry_run=true}`
+  - `dry_run=true`: คืน `keep_id`, `merged_ids`, `records_moved`, `minutes_moved`, `same_day_overlaps` โดยไม่แก้ข้อมูล
+  - `dry_run=false`: ต้องมี `reference` (400 `REFERENCE_REQUIRED`) · ย้าย `records.participant_id` ของรายการที่ถูกรวมไปรายการหลัก แล้วตั้งรายการนั้นเป็น `rejected`
+  - **ไม่ลบและไม่แก้นาทีของบันทึกใด** → ยอดรวมและยอดสาขาเท่าเดิม · วันที่ซ้อนกันถูกจัดการด้วยเพดานต่อวันตอนคิดใบประกาศ
+  - รายการหลักเริ่มต้น = มีรหัสสมาชิกก่อน แล้ว id สูงสุด (ตัวเดียวกับที่ sync เลือกเมื่อชื่อซ้ำ)
+  - 400 `NOT_SAME_BRANCH` · 400 `NAME_MISMATCH` (ชื่อไม่ตรงกันตาม `normalize_name_key` ของ sync — ถ้ารวม sync รอบถัดไปจะสร้างรายการซ้ำขึ้นใหม่) · 409 `LOSER_IS_LINKED`
+
+ประวัติและการย้อน
+- `GET /api/closing/actions?limit=200` — `action`: `link_create` | `link_cancel` | `same_branch_merge` | `same_branch_merge_undo` · `detail` มีเฉพาะรหัส ไม่มีชื่อคน
+- `POST /api/closing/actions/{id}/undo` `{reference, note?}` — ย้อนได้เฉพาะ `same_branch_merge`: ย้ายบันทึกกลับเฉพาะที่ยังอยู่กับรายการหลัก และคืนสถานะ `approved` · 400 `NOT_UNDOABLE` · 409 `ALREADY_UNDONE`
+
+ส่งออกสำหรับใบประกาศ
+- `GET /api/closing/export/certificates` — หนึ่งแถวต่อหนึ่งคน (กลุ่มที่จับคู่ = คนเดียว ใช้ชื่อของรายการที่มีนาทีมากสุด)
+  - `certificate_minutes` (ไม่เกินเพดานต่อวัน รวมแถวที่ถูกกัน), `minutes_before_cap`, `blocked_minutes_included`, `days_over_cap`, `minutes_out_of_window`, `linked_registrations`, `branch_ids`, `participant_ids`
+  - `unresolved_duplicate`: ชื่อซ้ำที่ยังไม่ได้จับคู่/รวม — ถ้าปล่อยไว้คนเดียวกันจะได้มากกว่า 1 แถว
+- `GET /api/closing/duplicates` เพิ่ม `link_group_key` (กลุ่มและรายการ) และ `mergeable` ต่อกลุ่ม
+
+ตาราง (`services/db/init/09-closing-actions.sql` + สร้างอัตโนมัติตอน API เริ่ม)
+- `person_links(group_key, participant_id, reference, note, created_by, created_at, cancelled_at, cancelled_by)` — unique `participant_id` เฉพาะแถวที่ยังไม่ยกเลิก
+- `closing_actions(action, reference, note, detail JSONB, created_by, created_at, undone_at, undone_by)`

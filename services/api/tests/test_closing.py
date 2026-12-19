@@ -213,6 +213,7 @@ class TestClosingExport:
             "duplicates": "group_no",
             "blocked": "name",
             "impact": "branch_id",
+            "certificates": "prefix",
         }
         for kind, first_col in expected.items():
             r = client.get(f"/api/closing/export/{kind}")
