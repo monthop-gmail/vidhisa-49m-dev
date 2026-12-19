@@ -84,9 +84,9 @@ class TestClosingReadiness:
                 assert c["severity"] == "ok"
 
     def test_pending_record_blocks_closing(self, client):
-        pid = _participant(client, "B005", _name(), _name())
+        pid = _participant(client, "B021", _name(), _name())
         r = client.post("/api/records", json={
-            "type": "individual", "branch_id": "B005", "name": _name(),
+            "type": "individual", "branch_id": "B021", "name": _name(),
             "participant_id": pid, "minutes": 5, "date": "2026-06-01",
         })
         assert r.status_code == 201
@@ -99,8 +99,8 @@ class TestClosingReadiness:
     def test_out_of_window_date_counted(self, client):
         before = client.get("/api/closing/readiness").json()
         n0 = next(c for c in before["checks"] if c["key"] == "out_of_window_dates")["count"]
-        pid = _participant(client, "B005", _name(), _name())
-        _approved_record(client, "B005", pid, 5, "2025-06-01")
+        pid = _participant(client, "B021", _name(), _name())
+        _approved_record(client, "B021", pid, 5, "2025-06-01")
         after = client.get("/api/closing/readiness").json()
         n1 = next(c for c in after["checks"] if c["key"] == "out_of_window_dates")["count"]
         assert n1 == n0 + 1
@@ -146,19 +146,19 @@ class TestClosingDuplicates:
     def test_cross_branch_group_with_capped_total(self, client):
         fn, ln = _name(), _name()
         # สาขาที่สองกรอกคำนำหน้าติดในช่องชื่อ → ระบบลงทะเบียนมองเป็นคนละคน แต่ person_key ต้องจับได้
-        p1 = _participant(client, "B005", fn, ln)
-        p2 = _participant(client, "B006", f"นาย{fn}", ln)
+        p1 = _participant(client, "B021", fn, ln)
+        p2 = _participant(client, "B022", f"นาย{fn}", ln)
         for _ in range(3):
-            _approved_record(client, "B005", p1, 5, "2026-06-01")
+            _approved_record(client, "B021", p1, 5, "2026-06-01")
         for _ in range(2):
-            _approved_record(client, "B006", p2, 5, "2026-06-01")  # วันเดียวกัน → ซ้อน (รวม 25 นาที)
-        _approved_record(client, "B006", p2, 5, "2026-06-02")
+            _approved_record(client, "B022", p2, 5, "2026-06-01")  # วันเดียวกัน → ซ้อน (รวม 25 นาที)
+        _approved_record(client, "B022", p2, 5, "2026-06-02")
 
         r = client.get("/api/closing/duplicates", params={"scope": "cross_branch"})
         assert r.status_code == 200
         group = next(g for g in r.json()["groups"] if {m["participant_id"] for m in g["members"]} == {p1, p2})
         assert group["scope"] == "cross_branch"
-        assert group["branch_ids"] == ["B005", "B006"]
+        assert group["branch_ids"] == ["B021", "B022"]
         assert group["combined_minutes"] == 30
         assert group["overlap_days"] == 1
         assert group["combined_minutes_capped"] == 20  # วันซ้อนตัดที่เพดาน 15 + อีกวัน 5
@@ -170,9 +170,9 @@ class TestClosingDuplicates:
     def test_similar_spelling_group(self, client):
         base, ln = _alpha(), _alpha()
         # ต่างกัน 1 ตัวอักษรท้ายชื่อ → ไม่ใช่ exact แต่ต้องขึ้นใน similar
-        p1 = _participant(client, "B005", base + "x", ln)
-        p2 = _participant(client, "B006", base + "y", ln)
-        _approved_record(client, "B005", p1, 5, "2026-06-03")
+        p1 = _participant(client, "B021", base + "x", ln)
+        p2 = _participant(client, "B022", base + "y", ln)
+        _approved_record(client, "B021", p1, 5, "2026-06-03")
 
         exact = client.get("/api/closing/duplicates", params={"confidence": "exact"}).json()["groups"]
         assert all(g["confidence"] == "exact" for g in exact)
@@ -186,8 +186,8 @@ class TestClosingDuplicates:
 
     def test_digit_only_difference_is_not_similar(self, client):
         base, ln = _alpha(), _alpha()
-        p1 = _participant(client, "B005", f"{base}ตัวเลือก 43", ln)
-        p2 = _participant(client, "B006", f"{base}ตัวเลือก 44", ln)
+        p1 = _participant(client, "B021", f"{base}ตัวเลือก 43", ln)
+        p2 = _participant(client, "B022", f"{base}ตัวเลือก 44", ln)
         similar = client.get("/api/closing/duplicates", params={"confidence": "similar"}).json()["groups"]
         assert all(not ({p1, p2} <= {m["participant_id"] for m in g["members"]}) for g in similar)
 
@@ -206,13 +206,13 @@ class TestClosingImpact:
     def test_impact_counts_cross_branch_people(self, client):
         before = {b["branch_id"]: b for b in client.get("/api/closing/impact").json()["branches"]}
         fn, ln = _name(), _name()
-        p1 = _participant(client, "B007", fn, ln)
-        _participant(client, "B008", f"นาย{fn}", ln)
-        _approved_record(client, "B007", p1, 5, "2026-06-04")
+        p1 = _participant(client, "B023", fn, ln)
+        _participant(client, "B024", f"นาย{fn}", ln)
+        _approved_record(client, "B023", p1, 5, "2026-06-04")
 
         data = client.get("/api/closing/impact").json()
         after = {b["branch_id"]: b for b in data["branches"]}
-        for bid, minutes in (("B007", 5), ("B008", 0)):
+        for bid, minutes in (("B023", 5), ("B024", 0)):
             prev = before.get(bid, {"cross_branch_people": 0, "cross_branch_minutes": 0})
             assert after[bid]["cross_branch_people"] == prev["cross_branch_people"] + 1
             assert after[bid]["cross_branch_minutes"] == prev["cross_branch_minutes"] + minutes
@@ -263,8 +263,8 @@ class TestClosingExport:
 
     def test_participants_export_has_duplicate_status(self, client):
         fn, ln = _name(), _name()
-        _participant(client, "B005", fn, ln)
-        _participant(client, "B006", f"นาง{fn}", ln)
+        _participant(client, "B021", fn, ln)
+        _participant(client, "B022", f"นาง{fn}", ln)
         lines = client.get("/api/closing/export/participants").content[3:].decode("utf-8").splitlines()
         assert lines[0].endswith("duplicate_status")
         rows = [ln_ for ln_ in lines if fn in ln_]

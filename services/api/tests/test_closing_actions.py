@@ -46,25 +46,25 @@ def _certificates(client):
 def _cross_branch_pair(client):
     """คนเดียวกัน 2 สาขา: B005 ครบ 15 นาทีวันที่ 1, B006 10 นาทีวันที่ 1 + 5 นาทีวันที่ 2."""
     fn, ln = _alpha(), _alpha()
-    p1 = _participant(client, "B005", fn, ln)
-    p2 = _participant(client, "B006", f"นาย{fn}", ln)
+    p1 = _participant(client, "B021", fn, ln)
+    p2 = _participant(client, "B022", f"นาย{fn}", ln)
     for _ in range(3):
-        _record(client, "B005", p1, "2026-07-01")
+        _record(client, "B021", p1, "2026-07-01")
     for _ in range(2):
-        _record(client, "B006", p2, "2026-07-01")
-    _record(client, "B006", p2, "2026-07-02")
+        _record(client, "B022", p2, "2026-07-01")
+    _record(client, "B022", p2, "2026-07-02")
     return fn, p1, p2
 
 
 def _same_branch_pair(client):
     """ชื่อซ้ำในสาขาเดียว (สร้างคนละชื่อแล้วแก้ให้ตรงกัน เพราะ API กันชื่อซ้ำตอนสร้าง)."""
     fn, ln = _alpha(), _alpha()
-    p1 = _participant(client, "B007", fn, ln)
-    p2 = _participant(client, "B007", fn + "zz", ln)
-    _rename(client, p2, "B007", fn, ln)
-    _record(client, "B007", p1, "2026-07-03")
-    _record(client, "B007", p2, "2026-07-03")
-    _record(client, "B007", p2, "2026-07-04")
+    p1 = _participant(client, "B023", fn, ln)
+    p2 = _participant(client, "B023", fn + "zz", ln)
+    _rename(client, p2, "B023", fn, ln)
+    _record(client, "B023", p1, "2026-07-03")
+    _record(client, "B023", p2, "2026-07-03")
+    _record(client, "B023", p2, "2026-07-04")
     return fn, p1, p2
 
 
@@ -95,7 +95,7 @@ class TestPersonLinks:
         assert int(row["minutes_before_cap"]) == 30
         assert int(row["days_over_cap"]) == 1
         assert row["linked_registrations"] == "2"
-        assert row["branch_ids"] == "B005 B006"
+        assert row["branch_ids"] == "B021 B022"
         assert row["unresolved_duplicate"] == ""
         # จับคู่ไม่แตะยอดรวม
         assert client.get("/api/closing/summary").json()["total_minutes"] == total_before
@@ -191,8 +191,8 @@ class TestSameBranchMerge:
         assert cross.status_code == 400
         assert cross.json()["detail"]["error"] == "NOT_SAME_BRANCH"
 
-        a = _participant(client, "B008", _alpha(), _alpha())
-        b = _participant(client, "B008", _alpha(), _alpha())
+        a = _participant(client, "B024", _alpha(), _alpha())
+        b = _participant(client, "B024", _alpha(), _alpha())
         diff = client.post("/api/closing/same-branch-merge", json={"participant_ids": [a, b]})
         assert diff.status_code == 400
         assert diff.json()["detail"]["error"] == "NAME_MISMATCH"
