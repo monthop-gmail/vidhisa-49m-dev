@@ -540,7 +540,7 @@ data: approved
 - `GET /api/closing/blocked` — คนที่กรอกใน Google Sheet ของสาขาหนึ่งแต่ sync ไม่นับ เพราะชื่อลงทะเบียนอยู่สาขาอื่น
   - `source = "table"`: อ่านจากตาราง `sync_blocked_rows` (ครบทุกแถว) ต่อรายการมี `days`, `minutes`, `first_date`, `last_date`, `registered_minutes`
   - `source = "sync_log"`: ตารางยังว่าง (ยังไม่มีรอบ sync หลังติดตั้ง) → ถอยไปอ่าน sync log `record_ind` ล่าสุดของแต่ละสาขา ได้เฉพาะ `blocked_rows` และอาจไม่ครบ (log เก็บ error สูงสุด 100 รายการต่อรอบ → `truncated_branches`)
-- `GET /api/closing/export/{kind}` — CSV (UTF-8 BOM), `kind`: `branches` | `organizations` | `participants` | `duplicates` | `blocked` | `impact` — อื่นๆ → 404 `UNKNOWN_EXPORT`
+- `GET /api/closing/export/{kind}` — CSV (UTF-8 BOM), `kind`: `branches` | `organizations` | `participants` | `duplicates` | `blocked` | `impact` | `certificates` | `date_issues` — อื่นๆ → 404 `UNKNOWN_EXPORT`
   - `participants`: หนึ่งแถวต่อหนึ่งรายการลงทะเบียน มี `minutes` (ตามระบบ), `minutes_in_window_capped`, `minutes_out_of_window`, `days_over_cap`, `duplicate_status`
 
 ### ตาราง `sync_blocked_rows` — แถวที่ถูกกันข้ามสาขาตอน sync (`ggs.py`)
@@ -591,3 +591,14 @@ data: approved
 ตาราง (`services/db/init/09-closing-actions.sql` + สร้างอัตโนมัติตอน API เริ่ม)
 - `person_links(group_key, participant_id, reference, note, created_by, created_at, cancelled_at, cancelled_by)` — unique `participant_id` เฉพาะแถวที่ยังไม่ยกเลิก
 - `closing_actions(action, reference, note, detail JSONB, created_by, created_at, undone_at, undone_by)`
+
+### ปิดโครงการ — การอ่านวันที่ที่กรอกปีผิดรูปแบบ (`closing.py`)
+
+ทุกตัวเลขของเมนูปิดโครงการอ่านวันที่ผ่านการแปลงปี: ปี พ.ศ. เต็ม (`START_DATE.year + 543`), พ.ศ. 2 หลัก และ ค.ศ. 2 หลัก → `START_DATE.year` (วัน/เดือนคงเดิม)
+
+- **ไม่แก้ `records.date`** — แปลงเฉพาะตอนอ่าน เพราะ sync อ่านปีเดิมจาก sheet ทุกรอบ ถ้าแก้ค่าที่เก็บไว้ sync จะสร้างบันทึกซ้ำ
+- ผล: บันทึกที่กรอกปีเป็น พ.ศ. ถูกนับเป็นวันเดียวกับบันทึกปีที่ถูกต้องของวันนั้น เพดานต่อวันจึงตัดได้
+- readiness: `year_as_buddhist_era` (info — แปลงให้แล้ว), `out_of_window_dates` (warning — หลังแปลงยังอยู่นอกช่วง ต้องแก้ทีละใบ), `over_daily_cap` คิดจากวันที่หลังแปลง
+- `duplicate_individual_records` นับเฉพาะคน+วัน+นาทีเดียวกันมากกว่า 1 ใบ **ในวันที่ยอดรวมเกินเพดาน** (หลายใบในวันที่ไม่เกินเพดาน = คนละรอบ ไม่ใช่ซ้ำ)
+- export `certificates` เพิ่มคอลัมน์ `minutes_year_fixed` · export ใหม่ `date_issues` (รหัสบันทึก สาขา วันที่ที่เก็บไว้ — ไม่มีชื่อคน)
+- dashboard และ `/api/stats/*` ไม่ถูกแตะ ยังอ่านวันที่ตามที่เก็บไว้

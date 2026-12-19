@@ -35,7 +35,37 @@ _BLOCKED_RE = re.compile(r"^แถว \d+: '(.+)' ลงทะเบียนใ
 _MIN_KEY_LENGTH = 6
 _MIN_SIMILAR_LENGTH = 8
 
-_WINDOW = {"start": START_DATE, "end": DEADLINE, "cap": MAX_DAILY_MINUTES}
+# ปีที่กรอกผิดรูปแบบแต่แปลงได้ชัดเจน: พ.ศ. เต็ม (2569) · พ.ศ. 2 หลัก (69) · ค.ศ. 2 หลัก (26) → ปีของโครงการ
+# ใช้ได้เพราะโครงการอยู่ในปีปฏิทินเดียว (START_DATE.year == DEADLINE.year)
+# แปลงเฉพาะตอนอ่าน (ไม่แก้ records.date) — ถ้าแก้ค่าที่เก็บไว้ระหว่างที่ sync ยังทำงาน sync จะอ่านปีเดิมจาก sheet แล้วสร้างบันทึกซ้ำ
+_YEAR = START_DATE.year
+_WINDOW = {
+    "start": START_DATE,
+    "end": DEADLINE,
+    "cap": MAX_DAILY_MINUTES,
+    "y": _YEAR,
+    "y_be": _YEAR + 543,
+    "y_be2": (_YEAR + 543) % 100,
+    "y_ce2": _YEAR % 100,
+}
+
+
+def _fixed(col: str) -> str:
+    """SQL: วันที่หลังแปลงปีที่กรอกเป็น พ.ศ./2 หลัก ให้เป็นปีของโครงการ."""
+    return (
+        f"CASE WHEN EXTRACT(YEAR FROM {col}) IN (:y_be, :y_be2, :y_ce2) "
+        f"THEN make_date(:y, EXTRACT(MONTH FROM {col})::int, EXTRACT(DAY FROM {col})::int) ELSE {col} END"
+    )
+
+
+_REC = f"(SELECT r0.*, {_fixed('r0.date')} AS fdate FROM records r0)"  # records + fdate (วันที่หลังแปลงปี)
+
+
+def _q(sql: str) -> Any:
+    """text() ที่แทน __REC__ (records + fdate) และ __XDATE__ (วันที่ของ sync_blocked_rows หลังแปลงปี)."""
+    return text(
+        sql.replace("__REC__", _REC).replace("__XDATE__", _fixed("x.date")).replace("__FD__", _fixed("r0.date"))
+    )
 
 
 def person_key(first_name: str | None, last_name: str | None) -> str:
@@ -63,7 +93,7 @@ async def closing_summary(
     """ภาพรวมโครงการ ณ ปัจจุบัน — ใช้วิธีนับเดียวกับ /stats/total (ทุกบันทึก approved)."""
     rec = (
         await db.execute(
-            text("""
+            _q("""
         SELECT
           COALESCE(SUM(minutes), 0) AS total_minutes,
           COUNT(*) AS total_records,
@@ -80,7 +110,7 @@ async def closing_summary(
     ).one()
     other = (
         await db.execute(
-            text("""
+            _q("""
         SELECT
           (SELECT COUNT(*) FROM branches) AS branches_total,
           (SELECT COUNT(*) FROM participants WHERE status = 'approved') AS participants_approved,
@@ -117,7 +147,7 @@ async def _person_rows(db: AsyncSession) -> list[Any]:
     """participant (approved) ทุกคน พร้อมยอดรายบุคคลของตัวเอง."""
     rows = (
         await db.execute(
-            text("""
+            _q("""
         SELECT p.id, p.branch_id, b.name AS branch_name, p.member_code, p.prefix,
                p.first_name, p.last_name,
                COALESCE(s.minutes, 0) AS minutes, COALESCE(s.days, 0) AS days,
@@ -126,9 +156,9 @@ async def _person_rows(db: AsyncSession) -> list[Any]:
         JOIN branches b ON b.id = p.branch_id
         LEFT JOIN (
           SELECT participant_id, SUM(minutes) AS minutes, COUNT(DISTINCT date) AS days,
-                 MIN(date) FILTER (WHERE date BETWEEN :start AND :end) AS first_date,
-                 MAX(date) FILTER (WHERE date BETWEEN :start AND :end) AS last_date
-          FROM records WHERE status = 'approved' AND type = 'individual'
+                 MIN(fdate) FILTER (WHERE fdate BETWEEN :start AND :end) AS first_date,
+                 MAX(fdate) FILTER (WHERE fdate BETWEEN :start AND :end) AS last_date
+          FROM __REC__ r WHERE status = 'approved' AND type = 'individual'
           GROUP BY participant_id
         ) s ON s.participant_id = p.id
         WHERE p.status = 'approved'
@@ -216,13 +246,13 @@ async def _duplicate_groups(db: AsyncSession, confidence: str = "exact") -> list
     pid_to_key = {r.id: k for k, (members, _confidence) in groups.items() for r in members}
     day_rows = (
         await db.execute(
-            text("""
-        SELECT participant_id, date, SUM(minutes) AS minutes
-        FROM records
+            _q("""
+        SELECT participant_id, fdate AS date, SUM(minutes) AS minutes
+        FROM __REC__ r
         WHERE status = 'approved' AND type = 'individual' AND participant_id = ANY(:ids)
-        GROUP BY participant_id, date
+        GROUP BY participant_id, fdate
     """),
-            {"ids": list(pid_to_key)},
+            {**_WINDOW, "ids": list(pid_to_key)},
         )
     ).all()
     per_day: dict[str, dict[date_type, list[int]]] = defaultdict(lambda: defaultdict(lambda: [0, 0]))
@@ -234,7 +264,7 @@ async def _duplicate_groups(db: AsyncSession, confidence: str = "exact") -> list
     link_of = dict(
         (
             await db.execute(
-                text(
+                _q(
                     "SELECT participant_id, group_key FROM person_links WHERE cancelled_at IS NULL AND participant_id = ANY(:ids)"
                 ),
                 {"ids": list(pid_to_key)},
@@ -294,7 +324,7 @@ async def _blocked_rows_from_logs(db: AsyncSession) -> dict[str, Any]:
     """
     logs = (
         await db.execute(
-            text("""
+            _q("""
         SELECT DISTINCT ON (l.branch_id) l.branch_id, b.name AS branch_name,
                l.started_at, l.error_count, l.errors
         FROM sync_logs l JOIN branches b ON b.id = l.branch_id
@@ -303,7 +333,7 @@ async def _blocked_rows_from_logs(db: AsyncSession) -> dict[str, Any]:
     """)
         )
     ).all()
-    branch_names = dict((await db.execute(text("SELECT id, name FROM branches"))).all())
+    branch_names = dict((await db.execute(_q("SELECT id, name FROM branches"))).all())
 
     items: dict[tuple[str, str, str], dict[str, Any]] = {}
     truncated = []
@@ -349,13 +379,13 @@ async def _blocked_rows(db: AsyncSession) -> dict[str, Any]:
     """
     rows = (
         await db.execute(
-            text("""
+            _q("""
         SELECT x.branch_id, sb.name AS sheet_branch_name, x.name_key,
                MAX(x.first_name) AS first_name, MAX(x.last_name) AS last_name,
                x.registered_branch_id, rb.name AS registered_branch_name,
                MAX(x.registered_participant_id) AS registered_participant_id,
                COUNT(*) AS days, SUM(x.minutes) AS minutes,
-               MIN(x.date) AS first_date, MAX(x.date) AS last_date, MAX(x.last_seen_at) AS synced_at,
+               MIN(__XDATE__) AS first_date, MAX(__XDATE__) AS last_date, MAX(x.last_seen_at) AS synced_at,
                (SELECT COALESCE(SUM(r.minutes), 0) FROM records r
                  WHERE r.participant_id = MAX(x.registered_participant_id)
                    AND r.status = 'approved' AND r.type = 'individual') AS registered_minutes
@@ -364,7 +394,8 @@ async def _blocked_rows(db: AsyncSession) -> dict[str, Any]:
         LEFT JOIN branches rb ON rb.id = x.registered_branch_id
         GROUP BY x.branch_id, sb.name, x.name_key, x.registered_branch_id, rb.name
         ORDER BY first_name, last_name, x.branch_id
-    """)
+    """),
+            _WINDOW,
         )
     ).all()
     if not rows:
@@ -400,16 +431,25 @@ async def closing_readiness(
     """รายการตรวจก่อนปิดโครงการ — แต่ละข้อบอกจำนวนและนาทีที่เกี่ยวข้อง."""
     c = (
         await db.execute(
-            text("""
-        WITH ind_day AS (
-          SELECT participant_id, date, SUM(minutes) AS m, COUNT(*) AS n
-          FROM records WHERE status = 'approved' AND type = 'individual'
-          GROUP BY participant_id, date
+            _q("""
+        WITH rec AS MATERIALIZED (
+          SELECT r0.participant_id, r0.date, r0.minutes, r0.type, r0.status, __FD__ AS fdate
+          FROM records r0 WHERE r0.status = 'approved'
+        ),
+        ind_day AS (
+          SELECT participant_id, fdate AS date, SUM(minutes) AS m, COUNT(*) AS n
+          FROM rec r WHERE status = 'approved' AND type = 'individual'
+          GROUP BY participant_id, fdate
         ),
         ind_dup AS (
-          SELECT minutes, COUNT(*) AS n
-          FROM records WHERE status = 'approved' AND type = 'individual'
-          GROUP BY participant_id, date, minutes HAVING COUNT(*) > 1
+          -- ซ้ำจริง = คน+วัน+นาทีเดียวกันมากกว่า 1 ใบ "ในวันที่ยอดรวมเกินเพดาน"
+          -- (หลายใบ 5 นาทีในวันที่ไม่เกินเพดานคือคนละรอบ เช้า/กลางวัน/เย็น ไม่ใช่ซ้ำ)
+          SELECT g.minutes, g.n FROM (
+            SELECT participant_id, fdate, minutes, COUNT(*) AS n
+            FROM rec r WHERE status = 'approved' AND type = 'individual'
+            GROUP BY participant_id, fdate, minutes HAVING COUNT(*) > 1
+          ) g JOIN ind_day d ON d.participant_id = g.participant_id AND d.date = g.fdate
+          WHERE d.m > :cap
         ),
         bulk_dup AS (
           SELECT minutes, COUNT(*) AS n
@@ -424,10 +464,14 @@ async def closing_readiness(
         SELECT
           (SELECT COUNT(*) FROM records WHERE status = 'pending') AS pending_n,
           (SELECT COALESCE(SUM(minutes), 0) FROM records WHERE status = 'pending') AS pending_m,
-          (SELECT COUNT(*) FROM records
-             WHERE status = 'approved' AND date NOT BETWEEN :start AND :end) AS out_n,
-          (SELECT COALESCE(SUM(minutes), 0) FROM records
-             WHERE status = 'approved' AND date NOT BETWEEN :start AND :end) AS out_m,
+          (SELECT COUNT(*) FROM rec r
+             WHERE status = 'approved' AND fdate NOT BETWEEN :start AND :end) AS out_n,
+          (SELECT COALESCE(SUM(minutes), 0) FROM rec r
+             WHERE status = 'approved' AND fdate NOT BETWEEN :start AND :end) AS out_m,
+          (SELECT COUNT(*) FROM rec r
+             WHERE status = 'approved' AND fdate <> date AND fdate BETWEEN :start AND :end) AS yearfix_n,
+          (SELECT COALESCE(SUM(minutes), 0) FROM rec r
+             WHERE status = 'approved' AND fdate <> date AND fdate BETWEEN :start AND :end) AS yearfix_m,
           (SELECT COUNT(*) FROM records
              WHERE status = 'approved' AND date BETWEEN :start AND :end AND date > CURRENT_DATE) AS future_n,
           (SELECT COALESCE(SUM(minutes), 0) FROM records
@@ -478,12 +522,20 @@ async def closing_readiness(
     checks = [
         check("pending_records", "บันทึกรออนุมัติ", c.pending_n, c.pending_m, "blocker", "ต้องอนุมัติหรือปฏิเสธให้หมดก่อนปิด"),
         check(
+            "year_as_buddhist_era",
+            "กรอกปีเป็น พ.ศ. หรือ 2 หลัก (แปลงให้อัตโนมัติ)",
+            c.yearfix_n,
+            c.yearfix_m,
+            "info",
+            f"ปี {_YEAR + 543} / {(_YEAR + 543) % 100} / {_YEAR % 100} ถูกอ่านเป็น {_YEAR} ตอนคิดใบประกาศ — ค่าที่เก็บไว้ไม่ถูกแก้",
+        ),
+        check(
             "out_of_window_dates",
-            "วันที่อยู่นอกช่วงโครงการ",
+            "วันที่อยู่นอกช่วงโครงการ (แปลงอัตโนมัติไม่ได้)",
             c.out_n,
             c.out_m,
             "warning",
-            "ส่วนใหญ่กรอกปีเป็น พ.ศ. — นับรวมในยอดอยู่แล้ว แต่วันที่ผิด",
+            "ปีพิมพ์ผิดแบบอื่น — ต้องแก้ทีละใบ ดูรายการจากไฟล์ date_issues",
         ),
         check("future_dates", "วันที่ล่วงหน้า (ยังไม่ถึง)", c.future_n, c.future_m, "warning", "บันทึกที่ลงวันที่หลังวันนี้"),
         check(
@@ -496,11 +548,11 @@ async def closing_readiness(
         ),
         check(
             "duplicate_individual_records",
-            "บันทึกรายบุคคลซ้ำ (คน+วัน+นาทีเดียวกัน)",
+            "บันทึกรายบุคคลซ้ำ ในวันที่เกินเพดาน (ใบที่เกินมา)",
             c.ind_dup_n,
             c.ind_dup_m,
             "warning",
-            "นับเฉพาะแถวที่เกินมา",
+            "คน+วัน+นาทีเดียวกันมากกว่า 1 ใบ — ยังนับอยู่ในยอดรวม แต่ถูกตัดด้วยเพดานตอนคิดใบประกาศ",
         ),
         check(
             "duplicate_bulk_records",
@@ -604,7 +656,7 @@ async def _branch_impact(db: AsyncSession) -> list[dict[str, Any]]:
 
     เป็นยอด "ที่เกี่ยวข้อง" ไม่ใช่ยอดที่จะย้าย — ยังไม่มีข้อตกลงว่าเมื่อรวมแล้วนาทีจะไปอยู่สาขาใด
     """
-    names = dict((await db.execute(text("SELECT id, name FROM branches"))).all())
+    names = dict((await db.execute(_q("SELECT id, name FROM branches"))).all())
     zero = {
         "cross_branch_people": 0,
         "cross_branch_minutes": 0,
@@ -694,9 +746,9 @@ _BRANCH_SQL = """
              COUNT(DISTINCT org_id) FILTER (WHERE type = 'bulk' AND org_id NOT LIKE '%-00') AS external_orgs,
              SUM(minutes) FILTER (WHERE type = 'bulk' AND org_id NOT LIKE '%-00') AS external_minutes,
              SUM(minutes) AS total_minutes, COUNT(*) AS records,
-             MIN(date) FILTER (WHERE date BETWEEN :start AND :end) AS first_date,
-             MAX(date) FILTER (WHERE date BETWEEN :start AND :end) AS last_date
-      FROM records WHERE status = 'approved' GROUP BY branch_id
+             MIN(fdate) FILTER (WHERE fdate BETWEEN :start AND :end) AS first_date,
+             MAX(fdate) FILTER (WHERE fdate BETWEEN :start AND :end) AS last_date
+      FROM __REC__ r WHERE status = 'approved' GROUP BY branch_id
     ) r ON r.branch_id = b.id
     WHERE p.n > 0 OR r.records > 0
     ORDER BY b.id
@@ -715,9 +767,9 @@ _ORG_SQL = """
              ROUND(AVG(participant_count)) AS avg_participants,
              MAX(participant_count) AS max_participants_recorded,
              SUM(minutes) AS minutes,
-             MIN(date) FILTER (WHERE date BETWEEN :start AND :end) AS first_date,
-             MAX(date) FILTER (WHERE date BETWEEN :start AND :end) AS last_date
-      FROM records WHERE status = 'approved' AND type = 'bulk' GROUP BY org_id
+             MIN(fdate) FILTER (WHERE fdate BETWEEN :start AND :end) AS first_date,
+             MAX(fdate) FILTER (WHERE fdate BETWEEN :start AND :end) AS last_date
+      FROM __REC__ r WHERE status = 'approved' AND type = 'bulk' GROUP BY org_id
     ) r ON r.org_id = o.id
     WHERE o.status = 'approved' AND (o.id NOT LIKE '%-00' OR r.records > 0)
     ORDER BY o.id
@@ -740,10 +792,10 @@ _PARTICIPANT_SQL = """
              MAX(date) FILTER (WHERE in_window) AS last_date,
              SUM(m) FILTER (WHERE NOT in_window) AS minutes_out_of_window,
              COUNT(*) FILTER (WHERE m > :cap) AS days_over_cap
-      FROM (SELECT participant_id, date, SUM(minutes) AS m, COUNT(*) AS n,
-                   date BETWEEN :start AND :end AS in_window
-            FROM records WHERE status = 'approved' AND type = 'individual'
-            GROUP BY participant_id, date) d
+      FROM (SELECT participant_id, fdate AS date, SUM(minutes) AS m, COUNT(*) AS n,
+                   fdate BETWEEN :start AND :end AS in_window
+            FROM __REC__ r WHERE status = 'approved' AND type = 'individual'
+            GROUP BY participant_id, fdate) d
       GROUP BY participant_id
     ) s ON s.participant_id = p.id
     WHERE p.status = 'approved'
@@ -760,21 +812,23 @@ _CERTIFICATE_SQL = """
       WHERE p.status = 'approved'
     ),
     src AS (
-      SELECT pe.person, pe.pid, r.date, r.minutes, FALSE AS blocked
-      FROM records r JOIN person pe ON pe.pid = r.participant_id
+      SELECT pe.person, pe.pid, r.fdate AS date, r.minutes, FALSE AS blocked, r.fdate <> r.date AS year_fixed
+      FROM __REC__ r JOIN person pe ON pe.pid = r.participant_id
       WHERE r.status = 'approved' AND r.type = 'individual'
       UNION ALL
-      SELECT pe.person, pe.pid, x.date, x.minutes, TRUE
+      SELECT pe.person, pe.pid, __XDATE__, x.minutes, TRUE, __XDATE__ <> x.date
       FROM sync_blocked_rows x JOIN person pe ON pe.pid = x.registered_participant_id
     ),
     day AS (
-      SELECT person, date, SUM(minutes) AS m, SUM(minutes) FILTER (WHERE blocked) AS bm
+      SELECT person, date, SUM(minutes) AS m, SUM(minutes) FILTER (WHERE blocked) AS bm,
+             SUM(minutes) FILTER (WHERE year_fixed) AS ym
       FROM src GROUP BY person, date
     ),
     agg AS (
       SELECT person, SUM(m) AS minutes_all, SUM(LEAST(m, :cap)) AS certificate_minutes, COUNT(*) AS days,
              COALESCE(SUM(bm), 0) AS blocked_minutes,
              COUNT(*) FILTER (WHERE m > :cap) AS days_over_cap,
+             COALESCE(SUM(ym), 0) AS minutes_year_fixed,
              COALESCE(SUM(m) FILTER (WHERE date NOT BETWEEN :start AND :end), 0) AS minutes_out_of_window,
              MIN(date) FILTER (WHERE date BETWEEN :start AND :end) AS first_date,
              MAX(date) FILTER (WHERE date BETWEEN :start AND :end) AS last_date
@@ -805,6 +859,7 @@ _CERTIFICATE_SQL = """
            COALESCE(a.minutes_all, 0) AS minutes_before_cap,
            COALESCE(a.blocked_minutes, 0) AS blocked_minutes_included,
            COALESCE(a.days_over_cap, 0) AS days_over_cap,
+           COALESCE(a.minutes_year_fixed, 0) AS minutes_year_fixed,
            COALESCE(a.minutes_out_of_window, 0) AS minutes_out_of_window,
            g.linked_registrations, g.branch_ids, g.participant_ids
     FROM member m
@@ -839,15 +894,15 @@ async def closing_export(
     user: User = Depends(require_central_admin),
     db: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
-    """ส่งออก CSV: branches | organizations | participants | certificates | duplicates | blocked | impact."""
+    """ส่งออก CSV: branches | organizations | participants | certificates | duplicates | blocked | impact | date_issues."""
     if kind in ("branches", "organizations"):
-        result = await db.execute(text(_BRANCH_SQL if kind == "branches" else _ORG_SQL), _WINDOW)
+        result = await db.execute(_q(_BRANCH_SQL if kind == "branches" else _ORG_SQL), _WINDOW)
         return _csv_response(f"closing-{kind}.csv", list(result.keys()), [list(r) for r in result.all()])
 
     if kind == "participants":
         groups = await _duplicate_groups(db)
         dup = {m["participant_id"]: _SCOPE_LABEL[g["scope"]] for g in groups for m in g["members"]}
-        result = await db.execute(text(_PARTICIPANT_SQL), _WINDOW)
+        result = await db.execute(_q(_PARTICIPANT_SQL), _WINDOW)
         header = [*result.keys(), "duplicate_status"]
         rows = [[*r, dup.get(r.participant_id, "")] for r in result.all()]
         return _csv_response("closing-participants.csv", header, rows)
@@ -898,6 +953,20 @@ async def closing_export(
         ]
         return _csv_response("closing-duplicates.csv", header, rows)
 
+    if kind == "date_issues":
+        result = await db.execute(
+            _q("""
+            SELECT r.id AS record_id, r.type, r.branch_id, b.name AS branch_name, r.org_id,
+                   r.date AS recorded_date, r.minutes, r.participant_count,
+                   r.created_at::date AS entered_on, r.approved_by
+            FROM __REC__ r JOIN branches b ON b.id = r.branch_id
+            WHERE r.status = 'approved' AND r.fdate NOT BETWEEN :start AND :end
+            ORDER BY r.branch_id, r.date, r.id
+        """),
+            _WINDOW,
+        )
+        return _csv_response("closing-date-issues.csv", list(result.keys()), [list(r) for r in result.all()])
+
     if kind == "certificates":
         groups = await _duplicate_groups(db)
         # ชื่อซ้ำที่ยังไม่ได้จับคู่/รวม — ถ้าปล่อยไว้คนเดียวกันจะได้มากกว่า 1 แถว
@@ -907,7 +976,7 @@ async def closing_export(
             if not g["link_group_key"]
             for m in g["members"]
         }
-        result = await db.execute(text(_CERTIFICATE_SQL), _WINDOW)
+        result = await db.execute(_q(_CERTIFICATE_SQL), _WINDOW)
         header = [*result.keys(), "unresolved_duplicate"]
         rows = []
         for r in result.all():
@@ -942,6 +1011,6 @@ async def closing_export(
         status_code=404,
         detail={
             "error": "UNKNOWN_EXPORT",
-            "message": "kind ต้องเป็น branches, organizations, participants, certificates, duplicates, blocked หรือ impact",
+            "message": "kind ต้องเป็น branches, organizations, participants, certificates, duplicates, blocked, impact หรือ date_issues",
         },
     )
