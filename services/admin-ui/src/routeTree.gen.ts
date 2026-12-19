@@ -14,6 +14,7 @@ import { Route as SyncLogsRouteImport } from './routes/sync-logs'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as GgsRouteImport } from './routes/ggs'
 import { Route as EnrollmentsRouteImport } from './routes/enrollments'
+import { Route as ClosingRouteImport } from './routes/closing'
 import { Route as ApproveRouteImport } from './routes/approve'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as RecordsIndexRouteImport } from './routes/records.index'
@@ -50,6 +51,11 @@ const GgsRoute = GgsRouteImport.update({
 const EnrollmentsRoute = EnrollmentsRouteImport.update({
   id: '/enrollments',
   path: '/enrollments',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ClosingRoute = ClosingRouteImport.update({
+  id: '/closing',
+  path: '/closing',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApproveRoute = ApproveRouteImport.update({
@@ -117,6 +123,7 @@ const BranchesBranchIdRoute = BranchesBranchIdRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/approve': typeof ApproveRoute
+  '/closing': typeof ClosingRoute
   '/enrollments': typeof EnrollmentsRoute
   '/ggs': typeof GgsRoute
   '/login': typeof LoginRoute
@@ -136,6 +143,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/approve': typeof ApproveRoute
+  '/closing': typeof ClosingRoute
   '/enrollments': typeof EnrollmentsRoute
   '/ggs': typeof GgsRoute
   '/login': typeof LoginRoute
@@ -156,6 +164,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/approve': typeof ApproveRoute
+  '/closing': typeof ClosingRoute
   '/enrollments': typeof EnrollmentsRoute
   '/ggs': typeof GgsRoute
   '/login': typeof LoginRoute
@@ -177,6 +186,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/approve'
+    | '/closing'
     | '/enrollments'
     | '/ggs'
     | '/login'
@@ -196,6 +206,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/approve'
+    | '/closing'
     | '/enrollments'
     | '/ggs'
     | '/login'
@@ -215,6 +226,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/approve'
+    | '/closing'
     | '/enrollments'
     | '/ggs'
     | '/login'
@@ -235,6 +247,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ApproveRoute: typeof ApproveRoute
+  ClosingRoute: typeof ClosingRoute
   EnrollmentsRoute: typeof EnrollmentsRoute
   GgsRoute: typeof GgsRoute
   LoginRoute: typeof LoginRoute
@@ -287,6 +300,13 @@ declare module '@tanstack/react-router' {
       path: '/enrollments'
       fullPath: '/enrollments'
       preLoaderRoute: typeof EnrollmentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/closing': {
+      id: '/closing'
+      path: '/closing'
+      fullPath: '/closing'
+      preLoaderRoute: typeof ClosingRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/approve': {
@@ -379,6 +399,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ApproveRoute: ApproveRoute,
+  ClosingRoute: ClosingRoute,
   EnrollmentsRoute: EnrollmentsRoute,
   GgsRoute: GgsRoute,
   LoginRoute: LoginRoute,

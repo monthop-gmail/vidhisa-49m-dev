@@ -17,6 +17,7 @@ from app.routers import (
     branch,
     branch_view,
     branches,
+    closing,
     enrollments,
     feed,
     ggs,
@@ -149,6 +150,7 @@ app.include_router(participants.router, prefix="/api")
 app.include_router(ggs.router, prefix="/api")
 app.include_router(sse.router, prefix="/api")
 app.include_router(branch_view.router, prefix="/api")
+app.include_router(closing.router, prefix="/api")
 
 
 @app.get("/api/healthz")
