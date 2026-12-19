@@ -110,11 +110,11 @@ class TestClosingYearNormalization:
     def test_buddhist_year_counts_as_same_day(self, client):
         ready0 = {c["key"]: c for c in client.get("/api/closing/readiness").json()["checks"]}
         fn = _alpha()
-        pid = _participant(client, "B009", fn, _alpha())
+        pid = _participant(client, "B025", fn, _alpha())
         for _ in range(3):
-            _approved_record(client, "B009", pid, 5, "2026-07-10")
-        be_id = _approved_record(client, "B009", pid, 5, "2569-07-10")  # วันเดียวกัน กรอกปีเป็น พ.ศ.
-        typo_id = _approved_record(client, "B009", pid, 5, "2025-07-11")  # ปีพิมพ์ผิด แปลงอัตโนมัติไม่ได้
+            _approved_record(client, "B025", pid, 5, "2026-07-10")
+        be_id = _approved_record(client, "B025", pid, 5, "2569-07-10")  # วันเดียวกัน กรอกปีเป็น พ.ศ.
+        typo_id = _approved_record(client, "B025", pid, 5, "2025-07-11")  # ปีพิมพ์ผิด แปลงอัตโนมัติไม่ได้
 
         text = client.get("/api/closing/export/certificates").content[3:].decode("utf-8")
         row = next(r for r in csv.DictReader(io.StringIO(text)) if r["first_name"] == fn)
@@ -135,9 +135,9 @@ class TestClosingYearNormalization:
 
     def test_two_sessions_same_day_are_not_duplicates(self, client):
         before = {c["key"]: c for c in client.get("/api/closing/readiness").json()["checks"]}
-        pid = _participant(client, "B009", _alpha(), _alpha())
-        _approved_record(client, "B009", pid, 5, "2026-07-12")
-        _approved_record(client, "B009", pid, 5, "2026-07-12")  # รอบที่สองของวัน รวม 10 นาที ไม่เกินเพดาน
+        pid = _participant(client, "B025", _alpha(), _alpha())
+        _approved_record(client, "B025", pid, 5, "2026-07-12")
+        _approved_record(client, "B025", pid, 5, "2026-07-12")  # รอบที่สองของวัน รวม 10 นาที ไม่เกินเพดาน
         after = {c["key"]: c for c in client.get("/api/closing/readiness").json()["checks"]}
         assert after["duplicate_individual_records"]["count"] == before["duplicate_individual_records"]["count"]
 
