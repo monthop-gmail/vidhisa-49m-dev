@@ -17,6 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import require_central_admin
+from app.closing_state import get_project_state
 from app.config import MAX_DAILY_MINUTES
 from app.database import get_db
 from app.models import User
@@ -339,6 +340,50 @@ async def same_branch_merge(
     )
     await db.commit()
     return {**preview, "action_id": action_id}
+
+
+# ─── ปิด/เปิดรับข้อมูล ──────────────────────────────────────────────────────
+
+
+@router.get("/closing/state")
+async def project_state(user: User = Depends(require_central_admin)) -> dict[str, Any]:
+    """สถานะปิดรับข้อมูล: closed, since, by, reference."""
+    return await get_project_state()
+
+
+async def _set_state(action: str, body: "ReferenceBody", user: User, db: AsyncSession) -> dict[str, Any]:
+    closing = action == "project_close"
+    if (await get_project_state())["closed"] == closing:
+        raise _error(409, "STATE_UNCHANGED", "ปิดรับข้อมูลอยู่แล้ว" if closing else "เปิดรับข้อมูลอยู่แล้ว")
+    pending = (await db.execute(text("SELECT COUNT(*) FROM records WHERE status = 'pending'"))).scalar_one()
+    action_id = await _log_action(
+        db, action, body.reference.strip(), body.note, {"pending_records_at_that_time": int(pending)}, user.username
+    )
+    await db.commit()
+    return {**(await get_project_state()), "action_id": action_id}
+
+
+@router.post("/closing/state/close")
+async def close_project(
+    body: ReferenceBody,
+    user: User = Depends(require_central_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """ปิดรับข้อมูล: หยุดรับบันทึกใหม่ (POST /records, /records/import) และข้าม sync Google Sheet.
+
+    ไม่แก้ข้อมูลใด เปิดกลับได้ · การอนุมัติบันทึกที่ค้าง การจับคู่/รวม และการส่งออกยังทำได้
+    """
+    return await _set_state("project_close", body, user, db)
+
+
+@router.post("/closing/state/reopen")
+async def reopen_project(
+    body: ReferenceBody,
+    user: User = Depends(require_central_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """เปิดรับข้อมูลอีกครั้ง — sync อัตโนมัติจะกลับมาทำงานในรอบถัดไป."""
+    return await _set_state("project_reopen", body, user, db)
 
 
 # ─── ประวัติ + ย้อนการรวม ────────────────────────────────────────────────────

@@ -213,6 +213,7 @@ function ClosingPage() {
         title="ปิดโครงการ"
         subtitle="ตรวจข้อมูลก่อนปิด จับคู่/รวมคนซ้ำตามที่ได้รับแจ้ง และเตรียมส่งต่อทีมออกใบประกาศ"
       />
+      <StateCard />
       <div className="flex gap-1 border-b border-slate-200">
         {TABS.map((t) => (
           <button
@@ -254,6 +255,74 @@ function SearchBox({ value, onChange }: { value: string; onChange: (v: string) =
 const matches = (query: string, ...fields: Array<string | null | undefined>) => {
   const q = query.trim().toLowerCase()
   return !q || fields.some((f) => (f ?? '').toLowerCase().includes(q))
+}
+
+// ─── สถานะปิด/เปิดรับข้อมูล ─────────────────────────────────────────────────
+
+type ProjectState = { closed: boolean; since: string | null; by: string | null; reference: string | null }
+
+function StateCard() {
+  const qc = useQueryClient()
+  const [open, setOpen] = useState(false)
+  const [reference, setReference] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState<string | null>(null)
+  const { data } = useQuery({
+    queryKey: ['closing', 'state'],
+    queryFn: () => getJson<ProjectState>('/api/closing/state'),
+  })
+  if (!data) return null
+
+  async function run() {
+    setBusy(true)
+    setFailed(null)
+    try {
+      await postJson(`/api/closing/state/${data!.closed ? 'reopen' : 'close'}`, { reference })
+      setOpen(false)
+      setReference('')
+      await qc.invalidateQueries({ queryKey: ['closing'] })
+    } catch (e) {
+      setFailed(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Card>
+      <CardBody className="space-y-3">
+        <div className="flex items-center gap-3 flex-wrap">
+          <Badge tone={data.closed ? 'red' : 'green'}>{data.closed ? 'ปิดรับข้อมูลแล้ว' : 'เปิดรับข้อมูลอยู่'}</Badge>
+          <span className="text-sm text-slate-600">
+            {data.closed
+              ? `ตั้งแต่ ${new Date(data.since!).toLocaleString('th-TH')} โดย ${data.by} — ไม่รับบันทึกใหม่และไม่ sync Google Sheet`
+              : 'ยังรับบันทึกใหม่และ sync Google Sheet ตามปกติ ตัวเลขในหน้านี้จึงยังขยับได้'}
+          </span>
+          <div className="ml-auto">
+            <Button size="sm" variant="secondary" onClick={() => setOpen((v) => !v)}>
+              {data.closed ? 'เปิดรับข้อมูลอีกครั้ง' : 'ปิดรับข้อมูล'}
+            </Button>
+          </div>
+        </div>
+        {open && (
+          <div className="space-y-2">
+            <div className="text-sm text-slate-600">
+              {data.closed
+                ? 'เปิดแล้ว sync อัตโนมัติจะกลับมาทำงานในรอบถัดไป และตัวเลขจะขยับได้อีก'
+                : 'ปิดแล้วสาขาจะบันทึกใหม่ไม่ได้ และแถวใหม่ใน Google Sheet จะไม่ถูกดึงเข้า ไม่มีข้อมูลใดถูกแก้หรือลบ เปิดกลับได้ การอนุมัติบันทึกที่ค้าง จับคู่ รวม และส่งออกยังทำได้'}
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <ReferenceInput value={reference} onChange={setReference} />
+              <Button size="sm" disabled={busy || reference.trim().length < 3} onClick={run}>
+                {busy ? 'กำลังบันทึก…' : data.closed ? 'ยืนยันเปิดรับข้อมูล' : 'ยืนยันปิดรับข้อมูล'}
+              </Button>
+            </div>
+            {failed && <ErrorMessage>{failed}</ErrorMessage>}
+          </div>
+        )}
+      </CardBody>
+    </Card>
+  )
 }
 
 function QueryState({ isLoading, error }: { isLoading: boolean; error: unknown }) {
@@ -757,6 +826,8 @@ const ACTION_LABEL: Record<string, string> = {
   link_cancel: 'ยกเลิกการจับคู่',
   same_branch_merge: 'รวมในสาขา',
   same_branch_merge_undo: 'ย้อนการรวมในสาขา',
+  project_close: 'ปิดรับข้อมูล',
+  project_reopen: 'เปิดรับข้อมูลอีกครั้ง',
 }
 
 function HistoryTab() {

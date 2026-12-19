@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user, require_central_admin
 from app.branch_auth import check_branch_access
+from app.closing_state import CLOSED_MESSAGE, ensure_project_open, is_project_closed
 from app.database import get_db
 from app.models import Branch, Organization, Participant, Record, SyncBlockedRow, SyncLog, User
 
@@ -374,6 +375,12 @@ async def _sync_record_ind(
     triggered_by: str = "auto",
 ) -> dict:
     """Sync individual records from GGS — format: ชื่อผู้ปฏิบัติ, วันที่, รอบ."""
+    if await is_project_closed():
+        return {
+            "status": "skip",
+            "message": f"{CLOSED_MESSAGE} (ข้าม sync)",
+            "created": 0, "updated": 0, "participants_created": 0, "error_count": 0, "errors": [],
+        }
     log = SyncLog(
         branch_id=branch_id,
         sync_type="record_ind",
@@ -958,6 +965,13 @@ async def sync_all_record_ind(
     2) DB check — ดู batch_log ก่อนหน้าที่ยัง finished_at IS NULL และ started_at ยังไม่เกิน 30 นาที
        → กัน cross-process (เผื่ออนาคตมีหลาย worker)
     """
+    if await is_project_closed():
+        return {
+            "status": "skip",
+            "message": f"{CLOSED_MESSAGE} (ข้าม sync_all)",
+            "branches": 0, "created": 0, "updated": 0, "participants_created": 0, "errors": [],
+        }
+
     # Layer 1: in-process
     if _SYNC_ALL_LOCK.locked():
         return {
@@ -1127,7 +1141,7 @@ async def sync_all_ggs(
     return await sync_all_record_ind(db, auto_approve=auto_approve, triggered_by="manual")
 
 
-@router.delete("/ggs/branch/{branch_id}/records")
+@router.delete("/ggs/branch/{branch_id}/records", dependencies=[Depends(ensure_project_open)])
 async def clear_branch_records(
     branch_id: str,
     user: User = Depends(require_central_admin),
