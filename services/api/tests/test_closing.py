@@ -135,7 +135,20 @@ class TestClosingBlocked:
         assert r.status_code == 200
         data = r.json()
         assert data["count"] == len(data["items"])
+        assert data["source"] in ("table", "sync_log")
         assert isinstance(data["truncated_branches"], list)
+        for item in data["items"]:
+            assert {"name", "sheet_branch_id", "registered_branch_id", "blocked_rows", "days", "minutes"} <= set(item)
+            if data["source"] == "table":
+                assert item["days"] >= 1
+                assert 5 <= item["minutes"] <= item["days"] * 15
+
+    def test_blocked_export_columns(self, client):
+        header = client.get("/api/closing/export/blocked").content[3:].decode("utf-8").splitlines()[0]
+        assert header.split(",") == [
+            "name", "sheet_branch_id", "sheet_branch_name", "registered_branch_id", "registered_branch_name",
+            "blocked_rows", "days", "minutes", "first_date", "last_date", "registered_minutes", "synced_at",
+        ]
 
 
 class TestClosingExport:

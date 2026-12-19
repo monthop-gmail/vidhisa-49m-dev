@@ -529,7 +529,18 @@ data: approved
   - เทียบด้วย `person_key`: ต่อชื่อ+นามสกุล ตัดคำนำหน้า ช่องว่าง จุด ขีด และอักขระล่องหน (ต้องยาว ≥ 6 ตัวอักษร)
   - ต่อกลุ่ม: `combined_minutes` (รวมตรงๆ), `combined_minutes_capped` (รวมแบบไม่เกินเพดานต่อวัน), `combined_days`, `overlap_days` (วันที่มีบันทึกจากมากกว่า 1 รายการลงทะเบียน), `members[]`
   - `scope` ไม่ถูกต้อง → 400 `INVALID_SCOPE`
-- `GET /api/closing/blocked` — แถวใน Google Sheet ที่ sync ไม่นับเพราะชื่อลงทะเบียนอยู่สาขาอื่น อ่านจาก sync log `record_ind` ล่าสุดของแต่ละสาขา
-  - sync log เก็บ error สูงสุด 100 รายการต่อรอบ → สาขาที่ error เกินจะอยู่ใน `truncated_branches` (รายการอาจไม่ครบ)
+- `GET /api/closing/blocked` — คนที่กรอกใน Google Sheet ของสาขาหนึ่งแต่ sync ไม่นับ เพราะชื่อลงทะเบียนอยู่สาขาอื่น
+  - `source = "table"`: อ่านจากตาราง `sync_blocked_rows` (ครบทุกแถว) ต่อรายการมี `days`, `minutes`, `first_date`, `last_date`, `registered_minutes`
+  - `source = "sync_log"`: ตารางยังว่าง (ยังไม่มีรอบ sync หลังติดตั้ง) → ถอยไปอ่าน sync log `record_ind` ล่าสุดของแต่ละสาขา ได้เฉพาะ `blocked_rows` และอาจไม่ครบ (log เก็บ error สูงสุด 100 รายการต่อรอบ → `truncated_branches`)
 - `GET /api/closing/export/{kind}` — CSV (UTF-8 BOM), `kind`: `branches` | `organizations` | `participants` | `duplicates` | `blocked` — อื่นๆ → 404 `UNKNOWN_EXPORT`
   - `participants`: หนึ่งแถวต่อหนึ่งรายการลงทะเบียน มี `minutes` (ตามระบบ), `minutes_in_window_capped`, `minutes_out_of_window`, `days_over_cap`, `duplicate_status`
+
+### ตาราง `sync_blocked_rows` — แถวที่ถูกกันข้ามสาขาตอน sync (`ggs.py`)
+
+`_sync_record_ind` ยังบังคับกฎ "1 คน = 1 สาขา" เหมือนเดิม: แถวที่ชื่อลงทะเบียนอยู่สาขาอื่น**ไม่ถูกนับเข้ายอด**และยังถูกรายงานเป็น error ใน sync log
+สิ่งที่เพิ่ม: แถวเหล่านั้นถูกเก็บลง `sync_blocked_rows` เพื่อให้ตัดสินได้ตอนปิดโครงการ
+
+- คีย์: `(branch_id, name_key, date)` — หลายแถวต่อวันรวมรอบแบบ OR (เช้า/กลางวัน/เย็น) เหมือน record ปกติ, `minutes` = จำนวนรอบ x 5
+- ทุกรอบ sync ที่อ่าน sheet ของสาขาได้: แถวที่รอบนี้ไม่ถูกกันแล้วจะถูกลบออก → ตารางตรงกับ sheet ปัจจุบัน
+- ถ้าดึงหรืออ่าน sheet ไม่ได้ แถวเดิมของสาขานั้นคงอยู่
+- สร้างตารางอัตโนมัติตอน API เริ่มทำงาน (`_ensure_sync_blocked_rows_table`) และใน `services/db/init/08-sync-blocked-rows.sql`

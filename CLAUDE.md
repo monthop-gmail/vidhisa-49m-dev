@@ -49,7 +49,7 @@ services/
     app/config.py            # ค่าคงที่: target, deadline, anti-fraud limits
     app/anti_fraud.py        # Validation rules
     app/routers/             # Endpoint ทั้งหมด (รวม branch_view.py สำหรับ me-ui)
-    tests/                   # Integration test (151 cases, ทดสอบกับ DB จริง)
+    tests/                   # Integration test (152 cases, ทดสอบกับ DB จริง)
   db/init/                   # 01-schema → 02-branches → 04-branch-view → 05-seed
   dashboard/                 # nginx — multi-stage build รวม html + admin-ui dist + me-ui dist
     html/                    # static HTML pages เดิม (admin.html, record.html, ...)

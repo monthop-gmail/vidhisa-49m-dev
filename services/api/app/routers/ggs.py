@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import get_current_user, require_central_admin
 from app.branch_auth import check_branch_access
 from app.database import get_db
-from app.models import Branch, Organization, Participant, Record, SyncLog, User
+from app.models import Branch, Organization, Participant, Record, SyncBlockedRow, SyncLog, User
 
 router = APIRouter()
 
@@ -527,6 +527,13 @@ async def _sync_record_ind(
         key = normalize_name_key(p.first_name or "", p.last_name or "")
         cross_branch_map[key] = p
 
+    # แถวที่ถูกกันข้ามสาขาของสาขานี้ที่เก็บไว้แล้ว — upsert ตาม (name_key, date) แทนการทิ้ง
+    blocked_result = await db.execute(select(SyncBlockedRow).where(SyncBlockedRow.branch_id == branch_id))
+    blocked_map: dict[tuple[str, date_type], SyncBlockedRow] = {
+        (b.name_key, b.date): b for b in blocked_result.scalars().all()
+    }
+    blocked_seen: set[tuple[str, date_type]] = set()
+
     for i, row in enumerate(rows, start=2):
         raw_name = (_find_field(row, "name") or "").strip()
         raw_date = (_find_field(row, "date") or "").strip()
@@ -596,6 +603,37 @@ async def _sync_record_ind(
             cross = cross_branch_map.get(lookup_key)
             if cross:
                 errors.append(f"แถว {i}: '{first_name} {last_name}' ลงทะเบียนในสาขา {cross.branch_id} แล้ว")
+                # ไม่นับเข้ายอด (กฎ 1 คน = 1 สาขา คงเดิม) แต่เก็บแถวไว้ให้ตัดสินตอนปิดโครงการ
+                blocked_key = (lookup_key[:250], rec_date)
+                blocked = blocked_map.get(blocked_key)
+                if blocked is None:
+                    blocked = SyncBlockedRow(
+                        branch_id=branch_id,
+                        name_key=blocked_key[0],
+                        first_name=first_name[:100],
+                        last_name=last_name[:100],
+                        date=rec_date,
+                        morning=0,
+                        afternoon=0,
+                        evening=0,
+                    )
+                    db.add(blocked)
+                    blocked_map[blocked_key] = blocked
+                elif blocked_key not in blocked_seen:
+                    # แถวเดิมจากรอบก่อน — เริ่มนับรอบใหม่จาก sheet ปัจจุบัน (สาขาอาจแก้รอบใน sheet)
+                    blocked.morning = blocked.afternoon = blocked.evening = 0
+                # OR-merge รอบ เหมือน record ปกติ — หลายแถวต่อวันไม่ทับกัน
+                blocked.morning = max(blocked.morning, 1 if morning else 0)
+                blocked.afternoon = max(blocked.afternoon, 1 if afternoon else 0)
+                blocked.evening = max(blocked.evening, 1 if evening else 0)
+                blocked.minutes = (blocked.morning + blocked.afternoon + blocked.evening) * 5
+                if member_code:
+                    blocked.member_code = member_code.strip()[:20]
+                blocked.registered_branch_id = cross.branch_id
+                blocked.registered_participant_id = cross.id
+                blocked.sheet_row = i
+                blocked.last_seen_at = datetime.now()
+                blocked_seen.add(blocked_key)
                 continue
             # สร้างใหม่
             participant = Participant(
@@ -677,6 +715,12 @@ async def _sync_record_ind(
                 approved_by=approved_by,
             ))
             created += 1
+
+    # แถวที่เคยถูกกันแต่รอบนี้ไม่ถูกกันแล้ว (สาขาแก้ sheet / ย้ายสาขาผู้เข้าร่วมแล้ว) → เอาออก
+    # ตารางจึงตรงกับ sheet ปัจจุบันเสมอ · ถ้าดึง sheet ไม่ได้จะ return ไปก่อนถึงตรงนี้ ของเดิมจึงไม่หาย
+    for blocked_key, blocked in blocked_map.items():
+        if blocked_key not in blocked_seen:
+            await db.delete(blocked)
 
     log.finished_at = datetime.now()
     log.status = "partial" if errors else "ok"
