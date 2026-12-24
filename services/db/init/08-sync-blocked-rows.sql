@@ -1,7 +1,7 @@
 -- =============================================
 -- Sync Blocked Rows — แถวใน Google Sheet ที่ sync ไม่นับ เพราะชื่อลงทะเบียนอยู่สาขาอื่น
--- เก็บไว้รอตัดสินตอนปิดโครงการ · ไม่เข้ายอดรวม · ตารางนี้ตรงกับ sheet ปัจจุบันของแต่ละสาขา
--- (sync ลบแถวที่ไม่ถูกกันแล้วออกเองทุกรอบ)
+-- เก็บไว้รอตัดสินตอนปิดโครงการ · ไม่เข้ายอดรวม
+-- แถวที่นับเข้ายอดได้แล้ว sync ลบออกเอง · แถวที่หายจาก sheet เก็บไว้และลงเวลาใน missing_since
 -- =============================================
 
 CREATE TABLE IF NOT EXISTS sync_blocked_rows (
@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS sync_blocked_rows (
     sheet_row                  INTEGER,
     first_seen_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     last_seen_at               TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    missing_since              TIMESTAMPTZ,                                   -- ไม่พบใน sheet ตั้งแต่เมื่อไร (NULL = ยังอยู่)
     CONSTRAINT uq_sync_blocked_rows_key UNIQUE (branch_id, name_key, date)
 );
 

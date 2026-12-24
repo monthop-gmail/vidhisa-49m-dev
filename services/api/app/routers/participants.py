@@ -8,7 +8,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import get_current_user, get_current_user_optional, require_central_admin, scoped_branch_filter
+from app.auth import get_current_user, require_central_admin, scoped_branch_filter
 from app.branch_auth import check_branch_access
 from app.database import get_db
 from app.models import Branch, Participant, Record, User
@@ -30,7 +30,7 @@ async def list_participants(
     limit: int = 50,
     offset: int = 0,
     db: AsyncSession = Depends(get_db),
-    user: User | None = Depends(get_current_user_optional),
+    user: User = Depends(get_current_user),
 ):
     """List participants with aggregated record stats, optional branch/status filter + pagination."""
     branch_filter = scoped_branch_filter(user, branch_id)
@@ -69,11 +69,15 @@ async def list_participants(
 async def export_participants(
     branch_id: str | None = None,
     db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
-    """Export participants as CSV with UTF-8 BOM."""
+    """Export participants as CSV with UTF-8 BOM (ต้อง login · branch admin ได้เฉพาะสาขาตน)."""
+    branch_filter = scoped_branch_filter(user, branch_id)
     stmt = select(Participant).order_by(Participant.branch_id, Participant.first_name)
-    if branch_id:
-        stmt = stmt.where(Participant.branch_id == branch_id)
+    if isinstance(branch_filter, list):
+        stmt = stmt.where(Participant.branch_id.in_(branch_filter))
+    elif branch_filter:
+        stmt = stmt.where(Participant.branch_id == branch_filter)
     result = await db.execute(stmt)
     participants = result.scalars().all()
 
@@ -483,7 +487,11 @@ async def merge_duplicate_names(
 
 
 @router.get("/participants/{participant_id}", response_model=ParticipantResponse)
-async def get_participant(participant_id: int, db: AsyncSession = Depends(get_db)):
+async def get_participant(
+    participant_id: int,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Get a specific participant with aggregate stats (total_minutes, total_records)."""
     stmt = (
         select(
@@ -502,6 +510,7 @@ async def get_participant(participant_id: int, db: AsyncSession = Depends(get_db
     row = result.one_or_none()
     if not row:
         raise HTTPException(status_code=404, detail={"error": "NOT_FOUND", "message": "ไม่พบผู้เข้าร่วม"})
+    check_branch_access(user, row.Participant.branch_id)
     return ParticipantResponse.model_validate({
         **{c.name: getattr(row.Participant, c.name) for c in Participant.__table__.columns},
         "total_minutes": row.total_minutes,

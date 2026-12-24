@@ -331,6 +331,8 @@ async def _blocked_rows_from_logs(db: AsyncSession) -> dict[str, Any]:
                     "last_date": None,
                     "registered_minutes": None,
                     "synced_at": log.started_at.isoformat() if log.started_at else None,
+                    "missing_days": None,
+                    "missing_minutes": None,
                 },
             )
             item["blocked_rows"] += 1
@@ -345,6 +347,7 @@ async def _blocked_rows(db: AsyncSession) -> dict[str, Any]:
     """คนที่กรอกใน sheet ของสาขาหนึ่งแต่ sync ไม่นับ เพราะชื่อลงทะเบียนอยู่อีกสาขา.
 
     อ่านจากตาราง sync_blocked_rows (ครบทุกแถว มีจำนวนวันและนาที) ·
+    days/minutes นับเฉพาะแถวที่ยังอยู่ใน sheet · แถวที่หายจาก sheet แล้วแยกไว้ใน missing_days/missing_minutes ·
     ถ้าตารางยังว่าง (ยังไม่มีรอบ sync หลังติดตั้ง) ถอยไปอ่านจาก sync log ซึ่งได้แค่จำนวนแถวและอาจไม่ครบ
     """
     rows = (
@@ -358,7 +361,9 @@ async def _blocked_rows(db: AsyncSession) -> dict[str, Any]:
                MIN(x.date) AS first_date, MAX(x.date) AS last_date, MAX(x.last_seen_at) AS synced_at,
                (SELECT COALESCE(SUM(r.minutes), 0) FROM records r
                  WHERE r.participant_id = MAX(x.registered_participant_id)
-                   AND r.status = 'approved' AND r.type = 'individual') AS registered_minutes
+                   AND r.status = 'approved' AND r.type = 'individual') AS registered_minutes,
+               COUNT(*) FILTER (WHERE x.missing_since IS NOT NULL) AS missing_days,
+               COALESCE(SUM(x.minutes) FILTER (WHERE x.missing_since IS NOT NULL), 0) AS missing_minutes
         FROM sync_blocked_rows x
         JOIN branches sb ON sb.id = x.branch_id
         LEFT JOIN branches rb ON rb.id = x.registered_branch_id
@@ -378,13 +383,15 @@ async def _blocked_rows(db: AsyncSession) -> dict[str, Any]:
                 "sheet_branch_name": r.sheet_branch_name,
                 "registered_branch_id": r.registered_branch_id,
                 "registered_branch_name": r.registered_branch_name,
-                "blocked_rows": r.days,
-                "days": r.days,
-                "minutes": int(r.minutes),
+                "blocked_rows": r.days - r.missing_days,
+                "days": r.days - r.missing_days,
+                "minutes": int(r.minutes - r.missing_minutes),
                 "first_date": _iso(r.first_date),
                 "last_date": _iso(r.last_date),
                 "registered_minutes": int(r.registered_minutes),
                 "synced_at": r.synced_at.isoformat() if r.synced_at else None,
+                "missing_days": r.missing_days,
+                "missing_minutes": int(r.missing_minutes),
             }
             for r in rows
         ],
@@ -935,6 +942,8 @@ async def closing_export(
             "last_date",
             "registered_minutes",
             "synced_at",
+            "missing_days",
+            "missing_minutes",
         ]
         return _csv_response("closing-blocked.csv", header, [[i[h] for h in header] for i in data["items"]])
 
