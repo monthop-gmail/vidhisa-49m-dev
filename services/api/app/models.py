@@ -1,7 +1,7 @@
 """SQLAlchemy ORM models for the Vidhisa 49M system."""
 
 from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, Float, ForeignKey, Integer, String, Text
-from sqlalchemy import CheckConstraint
+from sqlalchemy import CheckConstraint, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.sql import func
@@ -247,6 +247,31 @@ class SyncLog(Base):
     errors = Column(JSONB)
     message = Column(Text)
     triggered_by = Column(String(20), default="auto")  # auto | manual | admin
+
+
+class SyncBlockedRow(Base):
+    """แถวใน Google Sheet ที่ sync ไม่นับ เพราะชื่อลงทะเบียนอยู่สาขาอื่น — เก็บไว้รอตัดสิน (ไม่เข้ายอด)."""
+
+    __tablename__ = "sync_blocked_rows"
+    __table_args__ = (UniqueConstraint("branch_id", "name_key", "date", name="uq_sync_blocked_rows_key"),)
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    branch_id = Column(String(10), ForeignKey("branches.id"), nullable=False)  # สาขาเจ้าของ sheet
+    name_key = Column(String(250), nullable=False)  # normalize_name_key(first, last)
+    first_name = Column(String(100), nullable=False)
+    last_name = Column(String(100), nullable=False, default="")
+    member_code = Column(String(20))
+    date = Column(Date, nullable=False)
+    morning = Column(Integer, nullable=False, default=0)
+    afternoon = Column(Integer, nullable=False, default=0)
+    evening = Column(Integer, nullable=False, default=0)
+    minutes = Column(Integer, nullable=False, default=0)
+    registered_branch_id = Column(String(10), nullable=False)  # สาขาที่ชื่อนี้ลงทะเบียนอยู่
+    registered_participant_id = Column(Integer)
+    sheet_row = Column(Integer)
+    first_seen_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_seen_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    missing_since = Column(DateTime(timezone=True))  # sync ไม่พบแถวนี้ใน sheet ตั้งแต่เมื่อไร · NULL = ยังอยู่ใน sheet
 
 
 class BranchViewLog(Base):

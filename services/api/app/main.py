@@ -79,12 +79,49 @@ async def _ensure_sync_logs_table() -> None:
         await db.commit()
 
 
+async def _ensure_sync_blocked_rows_table() -> None:
+    """Idempotent: สร้าง sync_blocked_rows ถ้ายังไม่มี (ตรงกับ services/db/init/08-sync-blocked-rows.sql)."""
+    from sqlalchemy import text
+    from app.database import async_session
+    ddl = """
+    CREATE TABLE IF NOT EXISTS sync_blocked_rows (
+        id                         BIGSERIAL PRIMARY KEY,
+        branch_id                  VARCHAR(10) NOT NULL REFERENCES branches(id),
+        name_key                   VARCHAR(250) NOT NULL,
+        first_name                 VARCHAR(100) NOT NULL,
+        last_name                  VARCHAR(100) NOT NULL DEFAULT '',
+        member_code                VARCHAR(20),
+        date                       DATE NOT NULL,
+        morning                    INTEGER NOT NULL DEFAULT 0,
+        afternoon                  INTEGER NOT NULL DEFAULT 0,
+        evening                    INTEGER NOT NULL DEFAULT 0,
+        minutes                    INTEGER NOT NULL DEFAULT 0,
+        registered_branch_id       VARCHAR(10) NOT NULL,
+        registered_participant_id  INTEGER,
+        sheet_row                  INTEGER,
+        first_seen_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        last_seen_at               TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        missing_since              TIMESTAMPTZ,
+        CONSTRAINT uq_sync_blocked_rows_key UNIQUE (branch_id, name_key, date)
+    );
+    CREATE INDEX IF NOT EXISTS idx_sync_blocked_rows_registered ON sync_blocked_rows(registered_participant_id)
+    """
+    async with async_session() as db:
+        for stmt in [s.strip() for s in ddl.split(";") if s.strip()]:
+            await db.execute(text(stmt))
+        await db.commit()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     try:
         await _ensure_sync_logs_table()
     except Exception as exc:
         log.exception("sync_logs bootstrap failed: %s", exc)
+    try:
+        await _ensure_sync_blocked_rows_table()
+    except Exception as exc:
+        log.exception("sync_blocked_rows bootstrap failed: %s", exc)
     task = asyncio.create_task(_auto_sync_loop()) if AUTO_SYNC_ENABLED else None
     try:
         yield

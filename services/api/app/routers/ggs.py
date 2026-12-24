@@ -12,13 +12,14 @@ from datetime import date as date_type, datetime, timedelta
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from openpyxl import load_workbook
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user, require_central_admin
 from app.branch_auth import check_branch_access
 from app.database import get_db
-from app.models import Branch, Organization, Participant, Record, SyncLog, User
+from app.models import Branch, Organization, Participant, Record, SyncBlockedRow, SyncLog, User
 
 router = APIRouter()
 log = logging.getLogger("vidhisa.ggs")
@@ -456,6 +457,48 @@ async def sync_branch_ggs(
 
 # === Sync: Individual Records (format จาก อ.เต้) ===
 
+async def _store_blocked_rows(
+    db: AsyncSession,
+    branch_id: str,
+    blocked_rows: dict[tuple[str, date_type], dict],
+    counted_keys: set[tuple[str, date_type]],
+) -> None:
+    """บันทึกแถวที่ถูกกันข้ามสาขาของรอบนี้ แล้วจัดการแถวเดิมที่รอบนี้ไม่พบ (ผู้เรียกเป็นคน commit).
+
+    - รอบนี้นับเข้ายอดได้แล้ว (เช่นย้ายสาขาผู้เข้าร่วมแล้ว) → ลบออก ไม่อย่างนั้นจะซ้ำกับ records
+    - ไม่พบใน sheet → เก็บไว้และลงเวลาใน missing_since เพราะเป็นหลักฐานชุดเดียวที่เหลือ
+      ถ้าแถวกลับมา missing_since จะถูกล้าง
+    """
+    now = datetime.now()
+    # sync รายสาขากับ sync อัตโนมัติอาจทำสาขาเดียวกันพร้อมกัน — ให้ทำส่วนนี้ทีละรอบ (ปลดล็อกเองตอน commit)
+    await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"sync_blocked_rows:{branch_id}"))))
+
+    values = [{**row, "last_seen_at": now, "missing_since": None} for row in blocked_rows.values()]
+    for start in range(0, len(values), 500):  # asyncpg รับ parameter ได้จำกัดต่อคำสั่ง
+        stmt = pg_insert(SyncBlockedRow).values(values[start:start + 500])
+        await db.execute(stmt.on_conflict_do_update(
+            constraint="uq_sync_blocked_rows_key",
+            set_={
+                col: stmt.excluded[col]
+                for col in (
+                    "first_name", "last_name", "member_code", "morning", "afternoon", "evening", "minutes",
+                    "registered_branch_id", "registered_participant_id", "sheet_row", "last_seen_at", "missing_since",
+                )
+            },
+        ))
+
+    stored = await db.execute(select(SyncBlockedRow).where(SyncBlockedRow.branch_id == branch_id))
+    for row in stored.scalars().all():
+        key = (row.name_key, row.date)
+        if key in blocked_rows:
+            continue
+        if key in counted_keys:
+            await db.delete(row)
+        elif row.missing_since is None:
+            row.missing_since = now
+
+
+
 async def _sync_record_ind(
     url: str,
     branch_id: str,
@@ -617,6 +660,10 @@ async def _sync_record_ind(
         key = normalize_name_key(p.first_name or "", p.last_name or "")
         cross_branch_map[key] = p
 
+    # แถวที่ถูกกันข้ามสาขาในรอบนี้ — รวบไว้ก่อน แล้วบันทึกทีเดียวตอนจบ (_store_blocked_rows)
+    blocked_rows: dict[tuple[str, date_type], dict] = {}
+    counted_keys: set[tuple[str, date_type]] = set()  # (ชื่อ, วันที่) ที่รอบนี้นับเข้ายอดได้
+
     for i, row in enumerate(rows, start=2):
         raw_name = (_find_field(row, "name") or "").strip()
         raw_date = (_find_field(row, "date") or "").strip()
@@ -686,6 +733,29 @@ async def _sync_record_ind(
             cross = cross_branch_map.get(lookup_key)
             if cross:
                 errors.append(f"แถว {i}: '{first_name} {last_name}' ลงทะเบียนในสาขา {cross.branch_id} แล้ว")
+                # ไม่นับเข้ายอด (กฎ 1 คน = 1 สาขา คงเดิม) แต่เก็บแถวไว้ให้ตัดสินตอนปิดโครงการ
+                blocked_key = (lookup_key[:250], rec_date)
+                blocked = blocked_rows.setdefault(blocked_key, {
+                    "branch_id": branch_id,
+                    "name_key": blocked_key[0],
+                    "first_name": first_name[:100],
+                    "last_name": last_name[:100],
+                    "member_code": None,
+                    "date": rec_date,
+                    "morning": 0,
+                    "afternoon": 0,
+                    "evening": 0,
+                })
+                # OR-merge รอบ เหมือน record ปกติ — หลายแถวต่อวันไม่ทับกัน
+                blocked["morning"] = max(blocked["morning"], 1 if morning else 0)
+                blocked["afternoon"] = max(blocked["afternoon"], 1 if afternoon else 0)
+                blocked["evening"] = max(blocked["evening"], 1 if evening else 0)
+                blocked["minutes"] = (blocked["morning"] + blocked["afternoon"] + blocked["evening"]) * 5
+                if member_code:
+                    blocked["member_code"] = member_code.strip()[:20]
+                blocked["registered_branch_id"] = cross.branch_id
+                blocked["registered_participant_id"] = cross.id
+                blocked["sheet_row"] = i
                 continue
             # สร้างใหม่
             participant = Participant(
@@ -711,6 +781,8 @@ async def _sync_record_ind(
             if member_code and not participant.member_code:
                 participant.member_code = member_code
                 code_map[member_code.strip()] = participant
+
+        counted_keys.add((lookup_key[:250], rec_date))
 
         # ใช้ชื่อสะอาด (ไม่มี title) เป็น record.name — สม่ำเสมอกันทั้งระบบ
         clean_name = f"{first_name} {last_name}".strip()
@@ -767,6 +839,8 @@ async def _sync_record_ind(
                 approved_by=approved_by,
             ))
             created += 1
+
+    await _store_blocked_rows(db, branch_id, blocked_rows, counted_keys)
 
     log.finished_at = datetime.now()
     log.status = "partial" if errors else "ok"

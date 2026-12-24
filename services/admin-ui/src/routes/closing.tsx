@@ -90,11 +90,19 @@ type BlockedItem = {
   registered_branch_id: string
   registered_branch_name: string | null
   blocked_rows: number
+  days: number | null
+  minutes: number | null
+  first_date: string | null
+  last_date: string | null
+  registered_minutes: number | null
   synced_at: string | null
+  missing_days: number | null
+  missing_minutes: number | null
 }
 
 type Blocked = {
   count: number
+  source: 'table' | 'sync_log'
   items: BlockedItem[]
   truncated_branches: Array<{ branch_id: string; error_count: number; stored: number }>
 }
@@ -327,6 +335,11 @@ function BlockedTab() {
           <DownloadButton kind="blocked">ดาวน์โหลด CSV</DownloadButton>
         </div>
       </div>
+      {data.source === 'sync_log' && (
+        <div className="text-sm text-slate-700 bg-slate-50 border border-slate-200 rounded-md p-3">
+          ยังไม่มีข้อมูลจากรอบ sync ล่าสุด จึงแสดงจาก sync log (ได้เฉพาะจำนวนแถว) — จำนวนวันและนาทีจะขึ้นหลัง sync รอบถัดไป
+        </div>
+      )}
       {data.truncated_branches.length > 0 && (
         <div className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-md p-3">
           รายการอาจไม่ครบ: sync log เก็บ error ไว้สูงสุด 100 รายการต่อรอบ และมี {data.truncated_branches.length} สาขาที่ error เกิน (
@@ -342,7 +355,11 @@ function BlockedTab() {
               <Th>ชื่อ-นามสกุล</Th>
               <Th>สาขาที่กรอกใน sheet</Th>
               <Th>สาขาที่ลงทะเบียนอยู่</Th>
-              <Th align="right">แถวที่ถูกกัน</Th>
+              <Th align="right">{data.source === 'table' ? 'วันที่ไม่ถูกนับ' : 'แถวที่ถูกกัน'}</Th>
+              <Th align="right">นาทีที่ไม่ถูกนับ</Th>
+              <Th>ช่วงวันที่</Th>
+              <Th align="right">นาทีที่หายจาก sheet แล้ว</Th>
+              <Th align="right">นาทีที่นับอยู่ในสาขาที่ลงทะเบียน</Th>
             </tr>
           </Thead>
           <tbody>
@@ -357,6 +374,12 @@ function BlockedTab() {
                   {i.registered_branch_name ?? ''}
                 </Td>
                 <Td align="right">{num(i.blocked_rows)}</Td>
+                <Td align="right" className="font-semibold">
+                  {num(i.minutes)}
+                </Td>
+                <Td className="text-slate-600">{i.first_date ? `${i.first_date} ถึง ${i.last_date}` : '—'}</Td>
+                <Td align="right">{i.missing_days ? `${num(i.missing_minutes)} (${num(i.missing_days)} วัน)` : '—'}</Td>
+                <Td align="right">{num(i.registered_minutes)}</Td>
               </Tr>
             ))}
           </tbody>
