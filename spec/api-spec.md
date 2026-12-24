@@ -505,6 +505,7 @@ data: approved
 
 ### GGS (`ggs.py`) — สำคัญสำหรับการดูดข้อมูลจาก Google Sheet
 - `PATCH /api/ggs/set-url` — ตั้ง URL ต่อสาขา (normalize เป็น gviz JSON อัตโนมัติ — รับ `/edit?usp=sharing` ก็ได้)
+  - sync บันทึกรายบุคคล (`ggs_url_record_ind`) อ่าน**แถวที่สาขาซ่อนหรือกรองไว้**ด้วย (gviz ไม่ส่งแถวเหล่านี้ จึงเติมจากไฟล์ export xlsx) · ถ้า export ไม่ได้จะใช้เฉพาะแถวที่มองเห็น
 - `POST /api/ggs/sync-branch` — sync 1 สาขา (รับ `auto_approve: bool` optional)
 - `POST /api/ggs/sync-all` — sync **ทุกสาขาที่มี URL** (central admin) — รวม `auto_approve` default true
 - `POST /api/ggs/sync-org-enrollments` — sync central GGS หน่วยงานภายนอก → สร้าง orgs (`B{xxx}-NN`) pending

@@ -4,11 +4,14 @@ import asyncio
 import csv
 import io
 import json
+import logging
 import re
+import zipfile
 from datetime import date as date_type, datetime, timedelta
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
+from openpyxl import load_workbook
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +21,7 @@ from app.database import get_db
 from app.models import Branch, Organization, Participant, Record, SyncLog, User
 
 router = APIRouter()
+log = logging.getLogger("vidhisa.ggs")
 
 GGS_URL_TYPES = ["ggs_url_org", "ggs_url_participant", "ggs_url_record_bulk", "ggs_url_record_ind"]
 
@@ -161,6 +165,92 @@ async def fetch_gviz_rows(url: str) -> list[dict]:
                 d[label] = ""
         rows.append(d)
     return rows
+
+
+_ROW_RE = re.compile(rb"<row ((?:[^>]*[^/>])?)>(.*?)</row>", re.DOTALL)
+_HIDDEN_ATTR_RE = re.compile(rb'\bhidden="(?:1|true)"')
+_SLASH_DATE_RE = re.compile(r"^\s*\d{1,2}/\d{1,2}/(\d{4})\b")
+
+
+def _xlsx_cell_text(cell) -> str:
+    """ค่าในเซลล์ xlsx → ข้อความรูปแบบเดียวกับ fetch_gviz_rows (วันที่เป็น ISO, เลขรหัสคงศูนย์นำหน้า)."""
+    v = cell.value
+    if v is None or cell.data_type == "e":
+        return ""
+    if isinstance(v, datetime):
+        return v.date().isoformat()
+    if isinstance(v, date_type):
+        return v.isoformat()
+    if isinstance(v, (int, float)) and float(v).is_integer():
+        fmt = cell.number_format or ""
+        return str(int(v)).zfill(len(fmt)) if re.fullmatch(r"0+", fmt) else str(int(v))
+    text = str(v)
+    # xlsx เก็บวันที่ก่อนปี 1900 (เช่นกรอกปีเป็น 0069) ไม่ได้ Google จึงส่งมาเป็นข้อความตามรูปแบบของแต่ละชีต
+    # ซึ่งบอกไม่ได้ว่าวันหรือเดือนขึ้นก่อน → ถือว่าไม่มีวันที่ (เป็น error ใน sync log) ดีกว่าบันทึกผิดวัน
+    m = _SLASH_DATE_RE.match(text)
+    return "" if m and int(m.group(1)) < 1900 else text
+
+
+def _has_hidden_data(sheet_xml: bytes) -> bool:
+    """มีแถวที่ซ่อนและมีข้อมูลไหม — บางชีตซ่อนแถวว่างไว้เป็นแสนแถว ไม่ต้องแปลงทั้งไฟล์."""
+    return any(
+        _HIDDEN_ATTR_RE.search(m.group(1)) and (b"<v>" in m.group(2) or b"<is>" in m.group(2))
+        for m in _ROW_RE.finditer(sheet_xml)
+    )
+
+
+def parse_hidden_rows(content: bytes) -> tuple[bool, list[dict], list[dict]]:
+    """อ่านแถวที่ถูกซ่อน/ถูกกรองจาก tab แรกที่มองเห็นของไฟล์ xlsx.
+
+    Returns (หัวคอลัมน์ถูกซ่อนไหม, แถวที่ซ่อน, แถวทั้งหมด) — ข้ามแถวว่าง · แถว 1 คือหัวคอลัมน์
+    """
+    with zipfile.ZipFile(io.BytesIO(content)) as z:
+        sheets = [n for n in z.namelist() if n.startswith("xl/worksheets/") and n.endswith(".xml")]
+        if not any(_has_hidden_data(z.read(n)) for n in sheets):
+            return False, [], []  # ชีตส่วนใหญ่ — ไม่ต้องเสียเวลาแปลงทั้งไฟล์
+    wb = load_workbook(io.BytesIO(content), data_only=True)
+    ws = next((w for w in wb.worksheets if w.sheet_state == "visible"), wb.worksheets[0])
+    hidden_nos = {no for no, dim in ws.row_dimensions.items() if dim.hidden}
+    labels: list[str] = []
+    hidden: list[dict] = []
+    every: list[dict] = []
+    for no, cells in enumerate(ws.iter_rows(), start=1):
+        values = [_xlsx_cell_text(c) for c in cells]
+        if no == 1:
+            labels = [v.strip() for v in values]
+            continue
+        if not any(v.strip() for v in values):
+            continue
+        row = dict(zip(labels, values))
+        every.append(row)
+        if no in hidden_nos:
+            hidden.append(row)
+    return 1 in hidden_nos, hidden, every
+
+
+async def fetch_rows_with_hidden(sheet_id: str) -> list[dict]:
+    """ดึงทุกแถวของชีต รวมแถวที่สาขาซ่อนหรือกรองไว้.
+
+    gviz ไม่ส่งแถวที่ซ่อนและไม่บอกว่ามี (ถ้าซ่อนหัวคอลัมน์ แถวข้อมูลจะกลายเป็นหัวแทน) จึงอ่านไฟล์ export มาเติม
+    แถวที่มองเห็นยังใช้ค่าจาก gviz เหมือนเดิม — ชีตที่ไม่มีแถวซ่อนได้ผลเท่ากับ fetch_gviz_rows ทุกประการ
+    ถ้า export ไม่ได้ (เช่นเจ้าของปิดการดาวน์โหลด) ใช้ผลจาก gviz ตามเดิม
+    """
+    async def read_hidden() -> tuple[bool, list[dict], list[dict]]:
+        try:
+            async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
+                res = await client.get(f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=xlsx")
+            res.raise_for_status()
+            return await asyncio.to_thread(parse_hidden_rows, res.content)
+        except Exception as exc:
+            log.warning("อ่านแถวที่ซ่อนไม่ได้ sheet=%s: %s", sheet_id, exc)
+            return False, [], []
+
+    rows, (header_hidden, hidden, every) = await asyncio.gather(
+        fetch_gviz_rows(build_json_url(sheet_id)), read_hidden()
+    )
+    if header_hidden:
+        return every
+    return hidden + rows
 
 
 def parse_thai_date(s: str) -> date_type | None:
@@ -382,7 +472,7 @@ async def _sync_record_ind(
     db.add(log)
     try:
         sheet_id = extract_sheet_id(url)
-        rows = await fetch_gviz_rows(build_json_url(sheet_id))
+        rows = await fetch_rows_with_hidden(sheet_id)
     except Exception as e:
         log.finished_at = datetime.now()
         log.status = "error"
