@@ -518,3 +518,21 @@ data: approved
 
 ### Public read-only API (me-ui)
 ทั้งหมดอยู่ที่ `branch_view.py` ภายใต้ prefix `/api/branch-view/{branch_id}/{secret}/...` — ไม่ใช้ JWT, ใช้ `view_secret` เป็น auth + rate limit ผ่าน slowapi + audit log → ดู [branch-view-api-spec.md](branch-view-api-spec.md)
+
+### ปิดโครงการ (`closing.py`) — อ่านอย่างเดียว, central admin เท่านั้น
+
+ใช้กับเมนู "ปิดโครงการ" ใน admin-ui (`/admin-ui/closing`) ทุก endpoint ไม่แก้ข้อมูล
+ช่วงโครงการและเพดานต่อวันอ่านจาก `config.py` (`START_DATE`, `DEADLINE`, `MAX_DAILY_MINUTES`)
+
+- `GET /api/closing/summary` — ภาพรวม: นาทีรวม (วิธีนับเดียวกับ `/api/stats/total`) แยกรายบุคคล / รายกลุ่มของสาขา (`-00`) / หน่วยงานภายนอก, จำนวนสาขา หน่วยงาน ผู้ร่วม
+- `GET /api/closing/readiness` — รายการตรวจก่อนปิด คืน `ready` + `checks[]` (`key`, `label`, `count`, `minutes`, `severity`, `hint`)
+  - `severity`: `ok` (count = 0) | `blocker` | `warning` | `decision` | `info` — `ready = false` เมื่อมี `blocker`
+  - keys: `pending_records` (blocker), `out_of_window_dates`, `future_dates`, `over_daily_cap`, `duplicate_individual_records`, `duplicate_bulk_records`, `bulk_over_registered`, `duplicate_people_cross_branch`, `duplicate_people_same_branch`, `blocked_cross_branch`, `participants_without_records`, `placeholder_names`, `sync_failing_branches`
+- `GET /api/closing/duplicates?scope=all|cross_branch|same_branch` — กลุ่ม participant (approved) ที่ชื่อ-นามสกุลตรงกัน
+  - เทียบด้วย `person_key`: ต่อชื่อ+นามสกุล ตัดคำนำหน้า ช่องว่าง จุด ขีด และอักขระล่องหน (ต้องยาว ≥ 6 ตัวอักษร)
+  - ต่อกลุ่ม: `combined_minutes` (รวมตรงๆ), `combined_minutes_capped` (รวมแบบไม่เกินเพดานต่อวัน), `combined_days`, `overlap_days` (วันที่มีบันทึกจากมากกว่า 1 รายการลงทะเบียน), `members[]`
+  - `scope` ไม่ถูกต้อง → 400 `INVALID_SCOPE`
+- `GET /api/closing/blocked` — แถวใน Google Sheet ที่ sync ไม่นับเพราะชื่อลงทะเบียนอยู่สาขาอื่น อ่านจาก sync log `record_ind` ล่าสุดของแต่ละสาขา
+  - sync log เก็บ error สูงสุด 100 รายการต่อรอบ → สาขาที่ error เกินจะอยู่ใน `truncated_branches` (รายการอาจไม่ครบ)
+- `GET /api/closing/export/{kind}` — CSV (UTF-8 BOM), `kind`: `branches` | `organizations` | `participants` | `duplicates` | `blocked` — อื่นๆ → 404 `UNKNOWN_EXPORT`
+  - `participants`: หนึ่งแถวต่อหนึ่งรายการลงทะเบียน มี `minutes` (ตามระบบ), `minutes_in_window_capped`, `minutes_out_of_window`, `days_over_cap`, `duplicate_status`

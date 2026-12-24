@@ -67,6 +67,11 @@ function RootLayout() {
             <Link to="/sync-logs" className={NAV_LINK_BASE} activeProps={{ className: `${NAV_LINK_BASE} ${NAV_LINK_ACTIVE}` }}>
               Sync Logs
             </Link>
+            {user?.role === 'central_admin' && (
+              <Link to="/closing" className={NAV_LINK_BASE} activeProps={{ className: `${NAV_LINK_BASE} ${NAV_LINK_ACTIVE}` }}>
+                ปิดโครงการ
+              </Link>
+            )}
           </nav>
           {user && (
             <div className="ml-auto flex items-center gap-3 text-sm">
