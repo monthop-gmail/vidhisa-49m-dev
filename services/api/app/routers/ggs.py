@@ -1208,8 +1208,8 @@ async def sync_from_ggs(data: dict, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/ggs/sources")
-async def list_ggs_sources(db: AsyncSession = Depends(get_db)):
-    """List all branches with GGS URL status."""
+async def list_ggs_sources(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """List all branches with GGS URL status (ต้อง login — ลิงก์ชีตเปิดดูรายชื่อผู้ปฏิบัติได้)."""
     stmt = select(
         Branch.id, Branch.name, Branch.group_id,
         Branch.ggs_url_org, Branch.ggs_url_participant,
