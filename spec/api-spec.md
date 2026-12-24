@@ -15,7 +15,7 @@
 
 ## 1. บันทึกผล (Records)
 
-### GET /api/records — รายการบันทึก
+### GET /api/records — รายการบันทึก (ต้อง login)
 
 **Query:** `?branch_id=B001&record_type=bulk&status=pending`
 
@@ -35,7 +35,7 @@
 ]
 ```
 
-### GET /api/records/export — ดาวน์โหลด CSV (UTF-8 BOM)
+### GET /api/records/export — ดาวน์โหลด CSV (UTF-8 BOM, ต้อง login)
 
 **Query:** `?branch_id=B001&record_type=bulk`
 
@@ -510,7 +510,7 @@ data: approved
 - `POST /api/ggs/sync-all` — sync **ทุกสาขาที่มี URL** (central admin) — รวม `auto_approve` default true
 - `POST /api/ggs/sync-org-enrollments` — sync central GGS หน่วยงานภายนอก → สร้าง orgs (`B{xxx}-NN`) pending
 - `DELETE /api/ggs/branch/{branch_id}/records` — ลบ individual records ของสาขา (participants คงอยู่) สำหรับ re-sync ใหม่
-- `GET /api/ggs/sources` — รายการ URL ของทุกสาขา
+- `GET /api/ggs/sources` — รายการ URL ของทุกสาขา (ต้อง login)
 
 > **Background task:** `_auto_sync_loop` ใน `main.py` รัน `sync_all_record_ind(auto_approve=True)` ทุก 6 ชม. (env: `AUTO_SYNC_INTERVAL_SECONDS`, `AUTO_SYNC_ENABLED`)
 

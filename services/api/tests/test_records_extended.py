@@ -2,6 +2,8 @@
 import io
 import uuid
 
+import httpx
+
 
 def _uid():
     return f"pytest-{uuid.uuid4().hex[:8]}"
@@ -169,3 +171,19 @@ class TestRecords9Fields:
         assert records[0]["morning_male"] == 1
         assert records[0]["afternoon_male"] == 0
         assert records[0]["evening_male"] == 0
+
+
+class TestRecordsRequireLogin:
+    PATHS = ["/api/records", "/api/records/export", "/api/ggs/sources"]
+
+    def test_anonymous_rejected(self, base_url):
+        with httpx.Client(base_url=base_url, timeout=10) as anon:
+            for path in self.PATHS:
+                assert anon.get(path).status_code == 401, path
+
+    def test_cookie_login_works(self, base_url, client):
+        """หน้า admin.html เดิมส่งสิทธิ์ผ่าน cookie (fetch ธรรมดา + ลิงก์ Export CSV)."""
+        token = client.headers["Authorization"].removeprefix("Bearer ")
+        with httpx.Client(base_url=base_url, timeout=10, cookies={"token": token}) as page:
+            for path in self.PATHS:
+                assert page.get(path).status_code == 200, path
