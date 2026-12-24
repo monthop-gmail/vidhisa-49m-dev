@@ -140,14 +140,15 @@ class TestClosingBlocked:
         for item in data["items"]:
             assert {"name", "sheet_branch_id", "registered_branch_id", "blocked_rows", "days", "minutes"} <= set(item)
             if data["source"] == "table":
-                assert item["days"] >= 1
-                assert 5 <= item["minutes"] <= item["days"] * 15
+                assert item["days"] + item["missing_days"] >= 1
+                assert item["days"] * 5 <= item["minutes"] <= item["days"] * 15
 
     def test_blocked_export_columns(self, client):
         header = client.get("/api/closing/export/blocked").content[3:].decode("utf-8").splitlines()[0]
         assert header.split(",") == [
             "name", "sheet_branch_id", "sheet_branch_name", "registered_branch_id", "registered_branch_name",
             "blocked_rows", "days", "minutes", "first_date", "last_date", "registered_minutes", "synced_at",
+            "missing_days", "missing_minutes",
         ]
 
 
