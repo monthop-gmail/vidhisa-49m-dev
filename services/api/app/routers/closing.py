@@ -773,6 +773,7 @@ _CERTIFICATE_SQL = """
       UNION ALL
       SELECT pe.person, pe.pid, x.date, x.minutes, TRUE
       FROM sync_blocked_rows x JOIN person pe ON pe.pid = x.registered_participant_id
+      WHERE x.missing_since IS NULL  -- แถวที่หายจาก sheet ไม่นับ (ถ้าสาขาแก้วันที่ จะมีแถววันใหม่แทนแล้ว)
     ),
     day AS (
       SELECT person, date, SUM(minutes) AS m, SUM(minutes) FILTER (WHERE blocked) AS bm

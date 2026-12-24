@@ -12,7 +12,7 @@ from datetime import date as date_type, datetime, timedelta
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from openpyxl import load_workbook
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -793,7 +793,17 @@ async def _sync_record_ind(
             Record.date == rec_date,
             Record.type == "individual",
             Record.participant_id == participant.id,
-        ).order_by(Record.id)
+        ).order_by(
+            # วันเดียวมีได้หลายใบ (เช่นหลังรวมคนซ้ำ) — เลือกใบที่อนุมัติแล้วและมีรอบของแถวนี้ครบก่อน
+            # ไม่อย่างนั้นรอบเดิมจะถูกเติมลงอีกใบ แล้วยอดรวมเพิ่มเอง
+            (Record.status == "approved").desc(),
+            and_(
+                func.coalesce(Record.morning_male, 0) >= int(morning),
+                func.coalesce(Record.afternoon_male, 0) >= int(afternoon),
+                func.coalesce(Record.evening_male, 0) >= int(evening),
+            ).desc(),
+            Record.id,
+        )
         existing = (await db.execute(stmt)).scalars().first()
 
         if not existing:

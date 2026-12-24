@@ -582,15 +582,19 @@ data: approved
   - **ไม่ลบและไม่แก้นาทีของบันทึกใด** → ยอดรวมและยอดสาขาเท่าเดิม · วันที่ซ้อนกันถูกจัดการด้วยเพดานต่อวันตอนคิดใบประกาศ
   - รายการหลักเริ่มต้น = มีรหัสสมาชิกก่อน แล้ว id สูงสุด (ตัวเดียวกับที่ sync เลือกเมื่อชื่อซ้ำ)
   - 400 `NOT_SAME_BRANCH` · 400 `NAME_MISMATCH` (ชื่อไม่ตรงกันตาม `normalize_name_key` ของ sync — ถ้ารวม sync รอบถัดไปจะสร้างรายการซ้ำขึ้นใหม่) · 409 `LOSER_IS_LINKED`
+  - แถวใน `sync_blocked_rows` ของรายการที่ถูกรวมย้ายไปรายการหลักด้วย (ย้อนกลับพร้อมกัน)
+  - หลังรวม วันเดียวกันอาจมีหลายใบ — sync เลือกใบที่อนุมัติแล้วและมีรอบครบก่อน ยอดรวมจึงไม่เพิ่มเอง
 
 ประวัติและการย้อน
 - `GET /api/closing/actions?limit=200` — `action`: `link_create` | `link_cancel` | `same_branch_merge` | `same_branch_merge_undo` · `detail` มีเฉพาะรหัส ไม่มีชื่อคน
 - `POST /api/closing/actions/{id}/undo` `{reference, note?}` — ย้อนได้เฉพาะ `same_branch_merge`: ย้ายบันทึกกลับเฉพาะที่ยังอยู่กับรายการหลัก และคืนสถานะ `approved` · 400 `NOT_UNDOABLE` · 409 `ALREADY_UNDONE`
+  - ถ้ารายการหลักถูกรวมต่อไปอีก ต้องย้อนใบหลังก่อน → 409 `UNDO_LATER_MERGE_FIRST`
 
 ส่งออกสำหรับใบประกาศ
 - `GET /api/closing/export/certificates` — หนึ่งแถวต่อหนึ่งคน (กลุ่มที่จับคู่ = คนเดียว ใช้ชื่อของรายการที่มีนาทีมากสุด)
   - `certificate_minutes` (ไม่เกินเพดานต่อวัน รวมแถวที่ถูกกัน), `minutes_before_cap`, `blocked_minutes_included`, `days_over_cap`, `minutes_out_of_window`, `linked_registrations`, `branch_ids`, `participant_ids`
   - `unresolved_duplicate`: ชื่อซ้ำที่ยังไม่ได้จับคู่/รวม — ถ้าปล่อยไว้คนเดียวกันจะได้มากกว่า 1 แถว
+  - แถวที่ถูกกันตอน sync นับเฉพาะที่ยังอยู่ใน sheet (`missing_since IS NULL`)
 - `GET /api/closing/duplicates` เพิ่ม `link_group_key` (กลุ่มและรายการ) และ `mergeable` ต่อกลุ่ม
 
 ตาราง (`services/db/init/09-closing-actions.sql` + สร้างอัตโนมัติตอน API เริ่ม)

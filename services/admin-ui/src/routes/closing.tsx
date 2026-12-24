@@ -472,7 +472,7 @@ function DuplicatesTab() {
           {num(groups.length)} กลุ่ม{search.trim() ? ` (จากทั้งหมด ${num(data.count)})` : ''} — {current.note}
         </div>
       )}
-      {pending && <ActionPanel pending={pending} onClose={() => setPending(null)} />}
+      {pending && <ActionPanel key={`${pending.kind}|${pending.group.key}`} pending={pending} onClose={() => setPending(null)} />}
       {!data ? (
         <QueryState isLoading={isLoading} error={error} />
       ) : groups.length === 0 ? (
