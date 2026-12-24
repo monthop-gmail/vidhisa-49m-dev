@@ -2,6 +2,8 @@
 import io
 import uuid
 
+import httpx
+
 
 def _uid():
     return f"pytest-{uuid.uuid4().hex[:8]}"
@@ -169,3 +171,37 @@ class TestRecords9Fields:
         assert records[0]["morning_male"] == 1
         assert records[0]["afternoon_male"] == 0
         assert records[0]["evening_male"] == 0
+
+
+class TestPersonalDataRequiresLogin:
+    PATHS = [
+        "/api/records", "/api/records/export", "/api/ggs/sources",
+        "/api/participants", "/api/participants/export",
+        "/api/organizations/export", "/api/organizations/B001-00", "/api/branch/B001/pending",
+    ]
+
+    def test_anonymous_rejected(self, base_url, client):
+        with httpx.Client(base_url=base_url, timeout=10) as anon:
+            for path in [*self.PATHS, "/api/participants/1"]:
+                assert anon.get(path).status_code == 401, path
+
+    def test_cookie_login_works(self, base_url, client):
+        """หน้า admin.html เดิมส่งสิทธิ์ผ่าน cookie (fetch ธรรมดา + ลิงก์ Export CSV)."""
+        token = client.headers["Authorization"].removeprefix("Bearer ")
+        with httpx.Client(base_url=base_url, timeout=10, cookies={"token": token}) as page:
+            for path in self.PATHS:
+                assert page.get(path).status_code == 200, path
+
+    def test_public_organizations_hides_contact(self, base_url, client):
+        """dashboard สาธารณะยังได้รายชื่อหน่วยงานและยอด แต่ไม่มีข้อมูลติดต่อ."""
+        oid = f"T{uuid.uuid4().hex[:7]}"
+        r = client.post("/api/organizations", json={
+            "id": oid, "name": _uid(), "org_type": "โรงเรียน", "branch_id": "B001", "email": "contact@example.com",
+        })
+        assert r.status_code == 201, r.text
+        with httpx.Client(base_url=base_url, timeout=10) as anon:
+            public = next(o for o in anon.get("/api/organizations").json() if o["id"] == oid)
+        assert public["email"] is None and public["contact"] is None
+        assert "total_minutes" in public
+        admin = next(o for o in client.get("/api/organizations").json() if o["id"] == oid)
+        assert admin["email"] == "contact@example.com"

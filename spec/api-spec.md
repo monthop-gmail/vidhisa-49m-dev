@@ -15,7 +15,7 @@
 
 ## 1. บันทึกผล (Records)
 
-### GET /api/records — รายการบันทึก
+### GET /api/records — รายการบันทึก (ต้อง login)
 
 **Query:** `?branch_id=B001&record_type=bulk&status=pending`
 
@@ -35,7 +35,7 @@
 ]
 ```
 
-### GET /api/records/export — ดาวน์โหลด CSV (UTF-8 BOM)
+### GET /api/records/export — ดาวน์โหลด CSV (UTF-8 BOM, ต้อง login)
 
 **Query:** `?branch_id=B001&record_type=bulk`
 
@@ -248,7 +248,7 @@
 
 ## 6. สาขา — ตรวจสอบยอด (Branch Admin)
 
-### GET /api/branch/{branch_id}/pending — รายการรออนุมัติ
+### GET /api/branch/{branch_id}/pending — รายการรออนุมัติ (ต้อง login)
 
 ```json
 [
@@ -291,6 +291,8 @@
 
 ### GET /api/organizations — รายการองค์กรทั้งหมด
 
+ไม่ login ก็เรียกได้ (dashboard สาธารณะใช้) แต่ `email` และ `contact` จะเป็น `null`
+
 ```json
 [
   {
@@ -302,7 +304,7 @@
 ]
 ```
 
-### GET /api/organizations/{org_id} — ดูรายละเอียดองค์กร
+### GET /api/organizations/{org_id} — ดูรายละเอียดองค์กร (ต้อง login)
 
 ### POST /api/organizations — สร้างองค์กรใหม่
 
@@ -329,7 +331,7 @@
 
 ### PUT /api/organizations/{org_id} — แก้ไของค์กร
 
-### GET /api/organizations/export — ดาวน์โหลด CSV (UTF-8 BOM)
+### GET /api/organizations/export — ดาวน์โหลด CSV (UTF-8 BOM, ต้อง login)
 
 ### POST /api/organizations/import — อัพโหลด CSV (upsert)
 
@@ -365,7 +367,7 @@
 
 ## 9. ผู้เข้าร่วม (Participants)
 
-### GET /api/participants — รายการผู้เข้าร่วมรายบุคคล
+### GET /api/participants — รายการผู้เข้าร่วมรายบุคคล (ต้อง login)
 
 **Query:** `?branch_id=B001`
 
@@ -382,7 +384,7 @@
 ]
 ```
 
-### GET /api/participants/{id} — ดูรายละเอียดผู้เข้าร่วม
+### GET /api/participants/{id} — ดูรายละเอียดผู้เข้าร่วม (ต้อง login)
 
 ### POST /api/participants — ลงทะเบียนผู้เข้าร่วมใหม่
 
@@ -404,7 +406,7 @@
 
 ### PUT /api/participants/{id} — แก้ไขข้อมูลผู้เข้าร่วม
 
-### GET /api/participants/export — ดาวน์โหลด CSV (UTF-8 BOM)
+### GET /api/participants/export — ดาวน์โหลด CSV (UTF-8 BOM, ต้อง login)
 
 **Query:** `?branch_id=B001`
 
@@ -505,11 +507,12 @@ data: approved
 
 ### GGS (`ggs.py`) — สำคัญสำหรับการดูดข้อมูลจาก Google Sheet
 - `PATCH /api/ggs/set-url` — ตั้ง URL ต่อสาขา (normalize เป็น gviz JSON อัตโนมัติ — รับ `/edit?usp=sharing` ก็ได้)
+  - sync บันทึกรายบุคคล (`ggs_url_record_ind`) อ่าน**แถวที่สาขาซ่อนหรือกรองไว้**ด้วย (gviz ไม่ส่งแถวเหล่านี้ จึงเติมจากไฟล์ export xlsx) · ถ้า export ไม่ได้จะใช้เฉพาะแถวที่มองเห็น
 - `POST /api/ggs/sync-branch` — sync 1 สาขา (รับ `auto_approve: bool` optional)
 - `POST /api/ggs/sync-all` — sync **ทุกสาขาที่มี URL** (central admin) — รวม `auto_approve` default true
 - `POST /api/ggs/sync-org-enrollments` — sync central GGS หน่วยงานภายนอก → สร้าง orgs (`B{xxx}-NN`) pending
 - `DELETE /api/ggs/branch/{branch_id}/records` — ลบ individual records ของสาขา (participants คงอยู่) สำหรับ re-sync ใหม่
-- `GET /api/ggs/sources` — รายการ URL ของทุกสาขา
+- `GET /api/ggs/sources` — รายการ URL ของทุกสาขา (ต้อง login)
 
 > **Background task:** `_auto_sync_loop` ใน `main.py` รัน `sync_all_record_ind(auto_approve=True)` ทุก 6 ชม. (env: `AUTO_SYNC_INTERVAL_SECONDS`, `AUTO_SYNC_ENABLED`)
 

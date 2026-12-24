@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.anti_fraud import validate_record
-from app.auth import get_current_user, get_current_user_optional, require_central_admin, scoped_branch_filter
+from app.auth import get_current_user, require_central_admin, scoped_branch_filter
 from app.branch_auth import check_branch_access
 from app.database import get_db
 from app.events import publish
@@ -53,9 +53,9 @@ async def list_records(
     limit: int = 50,
     offset: int = 0,
     db: AsyncSession = Depends(get_db),
-    user: User | None = Depends(get_current_user_optional),
+    user: User = Depends(get_current_user),
 ):
-    """List records with optional filters and pagination."""
+    """List records with optional filters and pagination (ต้อง login — มีชื่อผู้ปฏิบัติ · branch admin เห็นเฉพาะสาขาตน)."""
     branch_filter = scoped_branch_filter(user, branch_id)
     stmt = (
         select(Record, Participant.member_code)
@@ -101,11 +101,15 @@ async def export_records(
     branch_id: str | None = None,
     record_type: str | None = None,
     db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
-    """Export records as CSV."""
+    """Export records as CSV (ต้อง login · branch admin ได้เฉพาะสาขาตน)."""
+    branch_filter = scoped_branch_filter(user, branch_id)
     stmt = select(Record).order_by(Record.date.desc(), Record.id.desc())
-    if branch_id:
-        stmt = stmt.where(Record.branch_id == branch_id)
+    if isinstance(branch_filter, list):
+        stmt = stmt.where(Record.branch_id.in_(branch_filter))
+    elif branch_filter:
+        stmt = stmt.where(Record.branch_id == branch_filter)
     if record_type:
         stmt = stmt.where(Record.type == record_type)
     result = await db.execute(stmt)
