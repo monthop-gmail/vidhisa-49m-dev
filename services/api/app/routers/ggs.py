@@ -4,12 +4,16 @@ import asyncio
 import csv
 import io
 import json
+import logging
 import re
+import zipfile
 from datetime import date as date_type, datetime, timedelta
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select, update
+from openpyxl import load_workbook
+from sqlalchemy import and_, func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user, require_central_admin
@@ -19,6 +23,7 @@ from app.database import get_db
 from app.models import Branch, Organization, Participant, Record, SyncBlockedRow, SyncLog, User
 
 router = APIRouter()
+log = logging.getLogger("vidhisa.ggs")
 
 GGS_URL_TYPES = ["ggs_url_org", "ggs_url_participant", "ggs_url_record_bulk", "ggs_url_record_ind"]
 
@@ -162,6 +167,92 @@ async def fetch_gviz_rows(url: str) -> list[dict]:
                 d[label] = ""
         rows.append(d)
     return rows
+
+
+_ROW_RE = re.compile(rb"<row ((?:[^>]*[^/>])?)>(.*?)</row>", re.DOTALL)
+_HIDDEN_ATTR_RE = re.compile(rb'\bhidden="(?:1|true)"')
+_SLASH_DATE_RE = re.compile(r"^\s*\d{1,2}/\d{1,2}/(\d{4})\b")
+
+
+def _xlsx_cell_text(cell) -> str:
+    """ค่าในเซลล์ xlsx → ข้อความรูปแบบเดียวกับ fetch_gviz_rows (วันที่เป็น ISO, เลขรหัสคงศูนย์นำหน้า)."""
+    v = cell.value
+    if v is None or cell.data_type == "e":
+        return ""
+    if isinstance(v, datetime):
+        return v.date().isoformat()
+    if isinstance(v, date_type):
+        return v.isoformat()
+    if isinstance(v, (int, float)) and float(v).is_integer():
+        fmt = cell.number_format or ""
+        return str(int(v)).zfill(len(fmt)) if re.fullmatch(r"0+", fmt) else str(int(v))
+    text = str(v)
+    # xlsx เก็บวันที่ก่อนปี 1900 (เช่นกรอกปีเป็น 0069) ไม่ได้ Google จึงส่งมาเป็นข้อความตามรูปแบบของแต่ละชีต
+    # ซึ่งบอกไม่ได้ว่าวันหรือเดือนขึ้นก่อน → ถือว่าไม่มีวันที่ (เป็น error ใน sync log) ดีกว่าบันทึกผิดวัน
+    m = _SLASH_DATE_RE.match(text)
+    return "" if m and int(m.group(1)) < 1900 else text
+
+
+def _has_hidden_data(sheet_xml: bytes) -> bool:
+    """มีแถวที่ซ่อนและมีข้อมูลไหม — บางชีตซ่อนแถวว่างไว้เป็นแสนแถว ไม่ต้องแปลงทั้งไฟล์."""
+    return any(
+        _HIDDEN_ATTR_RE.search(m.group(1)) and (b"<v>" in m.group(2) or b"<is>" in m.group(2))
+        for m in _ROW_RE.finditer(sheet_xml)
+    )
+
+
+def parse_hidden_rows(content: bytes) -> tuple[bool, list[dict], list[dict]]:
+    """อ่านแถวที่ถูกซ่อน/ถูกกรองจาก tab แรกที่มองเห็นของไฟล์ xlsx.
+
+    Returns (หัวคอลัมน์ถูกซ่อนไหม, แถวที่ซ่อน, แถวทั้งหมด) — ข้ามแถวว่าง · แถว 1 คือหัวคอลัมน์
+    """
+    with zipfile.ZipFile(io.BytesIO(content)) as z:
+        sheets = [n for n in z.namelist() if n.startswith("xl/worksheets/") and n.endswith(".xml")]
+        if not any(_has_hidden_data(z.read(n)) for n in sheets):
+            return False, [], []  # ชีตส่วนใหญ่ — ไม่ต้องเสียเวลาแปลงทั้งไฟล์
+    wb = load_workbook(io.BytesIO(content), data_only=True)
+    ws = next((w for w in wb.worksheets if w.sheet_state == "visible"), wb.worksheets[0])
+    hidden_nos = {no for no, dim in ws.row_dimensions.items() if dim.hidden}
+    labels: list[str] = []
+    hidden: list[dict] = []
+    every: list[dict] = []
+    for no, cells in enumerate(ws.iter_rows(), start=1):
+        values = [_xlsx_cell_text(c) for c in cells]
+        if no == 1:
+            labels = [v.strip() for v in values]
+            continue
+        if not any(v.strip() for v in values):
+            continue
+        row = dict(zip(labels, values))
+        every.append(row)
+        if no in hidden_nos:
+            hidden.append(row)
+    return 1 in hidden_nos, hidden, every
+
+
+async def fetch_rows_with_hidden(sheet_id: str) -> list[dict]:
+    """ดึงทุกแถวของชีต รวมแถวที่สาขาซ่อนหรือกรองไว้.
+
+    gviz ไม่ส่งแถวที่ซ่อนและไม่บอกว่ามี (ถ้าซ่อนหัวคอลัมน์ แถวข้อมูลจะกลายเป็นหัวแทน) จึงอ่านไฟล์ export มาเติม
+    แถวที่มองเห็นยังใช้ค่าจาก gviz เหมือนเดิม — ชีตที่ไม่มีแถวซ่อนได้ผลเท่ากับ fetch_gviz_rows ทุกประการ
+    ถ้า export ไม่ได้ (เช่นเจ้าของปิดการดาวน์โหลด) ใช้ผลจาก gviz ตามเดิม
+    """
+    async def read_hidden() -> tuple[bool, list[dict], list[dict]]:
+        try:
+            async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
+                res = await client.get(f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=xlsx")
+            res.raise_for_status()
+            return await asyncio.to_thread(parse_hidden_rows, res.content)
+        except Exception as exc:
+            log.warning("อ่านแถวที่ซ่อนไม่ได้ sheet=%s: %s", sheet_id, exc)
+            return False, [], []
+
+    rows, (header_hidden, hidden, every) = await asyncio.gather(
+        fetch_gviz_rows(build_json_url(sheet_id)), read_hidden()
+    )
+    if header_hidden:
+        return every
+    return hidden + rows
 
 
 def parse_thai_date(s: str) -> date_type | None:
@@ -367,6 +458,48 @@ async def sync_branch_ggs(
 
 # === Sync: Individual Records (format จาก อ.เต้) ===
 
+async def _store_blocked_rows(
+    db: AsyncSession,
+    branch_id: str,
+    blocked_rows: dict[tuple[str, date_type], dict],
+    counted_keys: set[tuple[str, date_type]],
+) -> None:
+    """บันทึกแถวที่ถูกกันข้ามสาขาของรอบนี้ แล้วจัดการแถวเดิมที่รอบนี้ไม่พบ (ผู้เรียกเป็นคน commit).
+
+    - รอบนี้นับเข้ายอดได้แล้ว (เช่นย้ายสาขาผู้เข้าร่วมแล้ว) → ลบออก ไม่อย่างนั้นจะซ้ำกับ records
+    - ไม่พบใน sheet → เก็บไว้และลงเวลาใน missing_since เพราะเป็นหลักฐานชุดเดียวที่เหลือ
+      ถ้าแถวกลับมา missing_since จะถูกล้าง
+    """
+    now = datetime.now()
+    # sync รายสาขากับ sync อัตโนมัติอาจทำสาขาเดียวกันพร้อมกัน — ให้ทำส่วนนี้ทีละรอบ (ปลดล็อกเองตอน commit)
+    await db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"sync_blocked_rows:{branch_id}"))))
+
+    values = [{**row, "last_seen_at": now, "missing_since": None} for row in blocked_rows.values()]
+    for start in range(0, len(values), 500):  # asyncpg รับ parameter ได้จำกัดต่อคำสั่ง
+        stmt = pg_insert(SyncBlockedRow).values(values[start:start + 500])
+        await db.execute(stmt.on_conflict_do_update(
+            constraint="uq_sync_blocked_rows_key",
+            set_={
+                col: stmt.excluded[col]
+                for col in (
+                    "first_name", "last_name", "member_code", "morning", "afternoon", "evening", "minutes",
+                    "registered_branch_id", "registered_participant_id", "sheet_row", "last_seen_at", "missing_since",
+                )
+            },
+        ))
+
+    stored = await db.execute(select(SyncBlockedRow).where(SyncBlockedRow.branch_id == branch_id))
+    for row in stored.scalars().all():
+        key = (row.name_key, row.date)
+        if key in blocked_rows:
+            continue
+        if key in counted_keys:
+            await db.delete(row)
+        elif row.missing_since is None:
+            row.missing_since = now
+
+
+
 async def _sync_record_ind(
     url: str,
     branch_id: str,
@@ -389,7 +522,7 @@ async def _sync_record_ind(
     db.add(log)
     try:
         sheet_id = extract_sheet_id(url)
-        rows = await fetch_gviz_rows(build_json_url(sheet_id))
+        rows = await fetch_rows_with_hidden(sheet_id)
     except Exception as e:
         log.finished_at = datetime.now()
         log.status = "error"
@@ -534,12 +667,9 @@ async def _sync_record_ind(
         key = normalize_name_key(p.first_name or "", p.last_name or "")
         cross_branch_map[key] = p
 
-    # แถวที่ถูกกันข้ามสาขาของสาขานี้ที่เก็บไว้แล้ว — upsert ตาม (name_key, date) แทนการทิ้ง
-    blocked_result = await db.execute(select(SyncBlockedRow).where(SyncBlockedRow.branch_id == branch_id))
-    blocked_map: dict[tuple[str, date_type], SyncBlockedRow] = {
-        (b.name_key, b.date): b for b in blocked_result.scalars().all()
-    }
-    blocked_seen: set[tuple[str, date_type]] = set()
+    # แถวที่ถูกกันข้ามสาขาในรอบนี้ — รวบไว้ก่อน แล้วบันทึกทีเดียวตอนจบ (_store_blocked_rows)
+    blocked_rows: dict[tuple[str, date_type], dict] = {}
+    counted_keys: set[tuple[str, date_type]] = set()  # (ชื่อ, วันที่) ที่รอบนี้นับเข้ายอดได้
 
     for i, row in enumerate(rows, start=2):
         raw_name = (_find_field(row, "name") or "").strip()
@@ -612,35 +742,27 @@ async def _sync_record_ind(
                 errors.append(f"แถว {i}: '{first_name} {last_name}' ลงทะเบียนในสาขา {cross.branch_id} แล้ว")
                 # ไม่นับเข้ายอด (กฎ 1 คน = 1 สาขา คงเดิม) แต่เก็บแถวไว้ให้ตัดสินตอนปิดโครงการ
                 blocked_key = (lookup_key[:250], rec_date)
-                blocked = blocked_map.get(blocked_key)
-                if blocked is None:
-                    blocked = SyncBlockedRow(
-                        branch_id=branch_id,
-                        name_key=blocked_key[0],
-                        first_name=first_name[:100],
-                        last_name=last_name[:100],
-                        date=rec_date,
-                        morning=0,
-                        afternoon=0,
-                        evening=0,
-                    )
-                    db.add(blocked)
-                    blocked_map[blocked_key] = blocked
-                elif blocked_key not in blocked_seen:
-                    # แถวเดิมจากรอบก่อน — เริ่มนับรอบใหม่จาก sheet ปัจจุบัน (สาขาอาจแก้รอบใน sheet)
-                    blocked.morning = blocked.afternoon = blocked.evening = 0
+                blocked = blocked_rows.setdefault(blocked_key, {
+                    "branch_id": branch_id,
+                    "name_key": blocked_key[0],
+                    "first_name": first_name[:100],
+                    "last_name": last_name[:100],
+                    "member_code": None,
+                    "date": rec_date,
+                    "morning": 0,
+                    "afternoon": 0,
+                    "evening": 0,
+                })
                 # OR-merge รอบ เหมือน record ปกติ — หลายแถวต่อวันไม่ทับกัน
-                blocked.morning = max(blocked.morning, 1 if morning else 0)
-                blocked.afternoon = max(blocked.afternoon, 1 if afternoon else 0)
-                blocked.evening = max(blocked.evening, 1 if evening else 0)
-                blocked.minutes = (blocked.morning + blocked.afternoon + blocked.evening) * 5
+                blocked["morning"] = max(blocked["morning"], 1 if morning else 0)
+                blocked["afternoon"] = max(blocked["afternoon"], 1 if afternoon else 0)
+                blocked["evening"] = max(blocked["evening"], 1 if evening else 0)
+                blocked["minutes"] = (blocked["morning"] + blocked["afternoon"] + blocked["evening"]) * 5
                 if member_code:
-                    blocked.member_code = member_code.strip()[:20]
-                blocked.registered_branch_id = cross.branch_id
-                blocked.registered_participant_id = cross.id
-                blocked.sheet_row = i
-                blocked.last_seen_at = datetime.now()
-                blocked_seen.add(blocked_key)
+                    blocked["member_code"] = member_code.strip()[:20]
+                blocked["registered_branch_id"] = cross.branch_id
+                blocked["registered_participant_id"] = cross.id
+                blocked["sheet_row"] = i
                 continue
             # สร้างใหม่
             participant = Participant(
@@ -667,6 +789,8 @@ async def _sync_record_ind(
                 participant.member_code = member_code
                 code_map[member_code.strip()] = participant
 
+        counted_keys.add((lookup_key[:250], rec_date))
+
         # ใช้ชื่อสะอาด (ไม่มี title) เป็น record.name — สม่ำเสมอกันทั้งระบบ
         clean_name = f"{first_name} {last_name}".strip()
 
@@ -676,7 +800,17 @@ async def _sync_record_ind(
             Record.date == rec_date,
             Record.type == "individual",
             Record.participant_id == participant.id,
-        ).order_by(Record.id)
+        ).order_by(
+            # วันเดียวมีได้หลายใบ (เช่นหลังรวมคนซ้ำ) — เลือกใบที่อนุมัติแล้วและมีรอบของแถวนี้ครบก่อน
+            # ไม่อย่างนั้นรอบเดิมจะถูกเติมลงอีกใบ แล้วยอดรวมเพิ่มเอง
+            (Record.status == "approved").desc(),
+            and_(
+                func.coalesce(Record.morning_male, 0) >= int(morning),
+                func.coalesce(Record.afternoon_male, 0) >= int(afternoon),
+                func.coalesce(Record.evening_male, 0) >= int(evening),
+            ).desc(),
+            Record.id,
+        )
         existing = (await db.execute(stmt)).scalars().first()
 
         if not existing:
@@ -723,11 +857,7 @@ async def _sync_record_ind(
             ))
             created += 1
 
-    # แถวที่เคยถูกกันแต่รอบนี้ไม่ถูกกันแล้ว (สาขาแก้ sheet / ย้ายสาขาผู้เข้าร่วมแล้ว) → เอาออก
-    # ตารางจึงตรงกับ sheet ปัจจุบันเสมอ · ถ้าดึง sheet ไม่ได้จะ return ไปก่อนถึงตรงนี้ ของเดิมจึงไม่หาย
-    for blocked_key, blocked in blocked_map.items():
-        if blocked_key not in blocked_seen:
-            await db.delete(blocked)
+    await _store_blocked_rows(db, branch_id, blocked_rows, counted_keys)
 
     log.finished_at = datetime.now()
     log.status = "partial" if errors else "ok"
@@ -1176,8 +1306,8 @@ async def sync_from_ggs(data: dict, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/ggs/sources")
-async def list_ggs_sources(db: AsyncSession = Depends(get_db)):
-    """List all branches with GGS URL status."""
+async def list_ggs_sources(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """List all branches with GGS URL status (ต้อง login — ลิงก์ชีตเปิดดูรายชื่อผู้ปฏิบัติได้)."""
     stmt = select(
         Branch.id, Branch.name, Branch.group_id,
         Branch.ggs_url_org, Branch.ggs_url_participant,

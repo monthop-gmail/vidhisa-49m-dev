@@ -185,6 +185,26 @@ class TestSameBranchMerge:
         twice = client.post(f"/api/closing/actions/{action_id}/undo", json={"reference": "ย้อนซ้ำ"})
         assert twice.status_code == 409
 
+    def test_undo_must_go_in_reverse_order(self, client):
+        """รวม A→B แล้ว B→C: ต้องย้อนใบหลังก่อน ไม่อย่างนั้นบันทึกของ A จะค้างอยู่ผิดคน."""
+        fn, a, b = _same_branch_pair(client)
+        ln = client.get(f"/api/participants/{a}").json()["last_name"]
+        first = client.post("/api/closing/same-branch-merge", json={
+            "participant_ids": [a, b], "keep_id": b, "dry_run": False, "reference": "รวมใบแรก",
+        }).json()["action_id"]
+        c = _participant(client, "B023", fn + "yy", ln)
+        _rename(client, c, "B023", fn, ln)
+        second = client.post("/api/closing/same-branch-merge", json={
+            "participant_ids": [b, c], "keep_id": c, "dry_run": False, "reference": "รวมใบสอง",
+        }).json()["action_id"]
+
+        early = client.post(f"/api/closing/actions/{first}/undo", json={"reference": "ย้อนผิดลำดับ"})
+        assert early.status_code == 409
+        assert early.json()["detail"]["error"] == "UNDO_LATER_MERGE_FIRST"
+        for action_id in (second, first):
+            assert client.post(f"/api/closing/actions/{action_id}/undo", json={"reference": "ย้อน"}).status_code == 200
+        assert [client.get(f"/api/participants/{p}").json()["total_records"] for p in (a, b, c)] == [1, 2, 0]
+
     def test_merge_refuses_other_branch_and_name_mismatch(self, client):
         _fn, p1, p2 = _cross_branch_pair(client)
         cross = client.post("/api/closing/same-branch-merge", json={"participant_ids": [p1, p2]})

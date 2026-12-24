@@ -102,6 +102,7 @@ async def _ensure_sync_blocked_rows_table() -> None:
         sheet_row                  INTEGER,
         first_seen_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         last_seen_at               TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        missing_since              TIMESTAMPTZ,
         CONSTRAINT uq_sync_blocked_rows_key UNIQUE (branch_id, name_key, date)
     );
     CREATE INDEX IF NOT EXISTS idx_sync_blocked_rows_registered ON sync_blocked_rows(registered_participant_id)
