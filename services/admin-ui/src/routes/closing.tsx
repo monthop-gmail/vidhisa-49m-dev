@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState, type ReactNode } from 'react'
 import { getToken, useAuth } from '../lib/auth'
 import {
@@ -68,6 +68,7 @@ type Member = {
   days: number
   first_date: string | null
   last_date: string | null
+  link_group_key: string | null
 }
 
 type DuplicateGroup = {
@@ -79,7 +80,30 @@ type DuplicateGroup = {
   combined_minutes_capped: number
   combined_days: number
   overlap_days: number
+  link_group_key: string | null
+  mergeable: boolean
   members: Member[]
+}
+
+type MergePreview = {
+  keep_id: number
+  merged_ids: number[]
+  records_moved: number
+  minutes_moved: number
+  same_day_overlaps: number
+}
+
+type ClosingAction = {
+  id: number
+  action: string
+  reference: string
+  note: string | null
+  detail: Record<string, unknown>
+  created_by: string
+  created_at: string
+  undone_at: string | null
+  undone_by: string | null
+  can_undo: boolean
 }
 
 type Duplicates = { daily_cap: number; count: number; groups: DuplicateGroup[] }
@@ -126,7 +150,7 @@ type BranchImpact = {
 
 type Impact = { count: number; totals: Partial<Omit<BranchImpact, 'branch_id' | 'branch_name'>>; branches: BranchImpact[] }
 
-type ExportKind = 'branches' | 'organizations' | 'participants' | 'duplicates' | 'blocked' | 'impact'
+type ExportKind = 'branches' | 'organizations' | 'participants' | 'certificates' | 'duplicates' | 'blocked' | 'impact'
 
 // ─── API helpers ─────────────────────────────────────────────────────────────
 
@@ -138,6 +162,17 @@ async function getJson<T>(path: string): Promise<T> {
   const r = await fetch(path, { headers: authHeaders() })
   if (!r.ok) throw new Error(`HTTP ${r.status}`)
   return (await r.json()) as T
+}
+
+async function postJson<T>(path: string, body: unknown): Promise<T> {
+  const r = await fetch(path, {
+    method: 'POST',
+    headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  const data = await r.json().catch(() => null)
+  if (!r.ok) throw new Error(data?.detail?.message ?? `HTTP ${r.status}`)
+  return data as T
 }
 
 async function downloadCsv(kind: ExportKind) {
@@ -155,7 +190,7 @@ const num = (n: number | null | undefined) => (n == null ? '—' : n.toLocaleStr
 
 // ─── Page ────────────────────────────────────────────────────────────────────
 
-type TabKey = 'readiness' | 'duplicates' | 'blocked' | 'impact' | 'export'
+type TabKey = 'readiness' | 'duplicates' | 'blocked' | 'impact' | 'export' | 'history'
 
 const TABS: Array<{ key: TabKey; label: string }> = [
   { key: 'readiness', label: 'ตรวจความพร้อม' },
@@ -163,6 +198,7 @@ const TABS: Array<{ key: TabKey; label: string }> = [
   { key: 'blocked', label: 'ถูกกันตอน sync' },
   { key: 'impact', label: 'ผลกระทบรายสาขา' },
   { key: 'export', label: 'สรุปและส่งออก' },
+  { key: 'history', label: 'ประวัติการดำเนินการ' },
 ]
 
 function ClosingPage() {
@@ -177,7 +213,7 @@ function ClosingPage() {
     <div className="space-y-6">
       <PageHeading
         title="ปิดโครงการ"
-        subtitle="ตรวจข้อมูลก่อนปิด และเตรียมส่งต่อทีมออกใบประกาศ (หน้านี้อ่านอย่างเดียว ไม่แก้ข้อมูล)"
+        subtitle="ตรวจข้อมูลก่อนปิด จับคู่/รวมคนซ้ำตามที่ได้รับแจ้ง และเตรียมส่งต่อทีมออกใบประกาศ"
       />
       <div className="flex gap-1 border-b border-slate-200">
         {TABS.map((t) => (
@@ -200,6 +236,7 @@ function ClosingPage() {
       {tab === 'blocked' && <BlockedTab />}
       {tab === 'impact' && <ImpactTab />}
       {tab === 'export' && <ExportTab />}
+      {tab === 'history' && <HistoryTab />}
     </div>
   )
 }
@@ -284,6 +321,118 @@ function ReadinessTab() {
 
 // ─── Tab: คนซ้ำ ──────────────────────────────────────────────────────────────
 
+// ─── ดำเนินการกับกลุ่มคนซ้ำ ──────────────────────────────────────────────────
+
+type PendingAction = { kind: 'link' | 'merge' | 'cancel'; group: DuplicateGroup }
+
+const ACTION_TEXT: Record<PendingAction['kind'], { title: string; effect: string; confirm: string }> = {
+  link: {
+    title: 'จับคู่เป็นคนเดียวกัน',
+    effect: 'บันทึกอยู่ที่เดิม ยอดรายสาขาไม่เปลี่ยน ใช้ตอนคิดนาทีสำหรับใบประกาศเท่านั้น ยกเลิกได้',
+    confirm: 'ยืนยันจับคู่',
+  },
+  merge: {
+    title: 'รวมซ้ำในสาขาเดียวกัน',
+    effect: 'ย้ายบันทึกไปรายการหลัก รายการที่เหลือถูกตั้งเป็น rejected ไม่ลบบันทึก ยอดรวมเท่าเดิม ย้อนได้จากแท็บประวัติ',
+    confirm: 'ยืนยันรวม',
+  },
+  cancel: {
+    title: 'ยกเลิกการจับคู่',
+    effect: 'กลับไปคิดนาทีแยกรายการเหมือนเดิม ประวัติการจับคู่ยังเก็บไว้',
+    confirm: 'ยืนยันยกเลิกการจับคู่',
+  },
+}
+
+function ReferenceInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <input
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      placeholder="ทำตามคำสั่ง/การแจ้งใด เช่น แจ้งทางไลน์ 20 ธ.ค. จากประธานอนุฯ"
+      className="h-9 flex-1 min-w-64 rounded-md border border-slate-300 px-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+    />
+  )
+}
+
+function ActionPanel({ pending, onClose }: { pending: PendingAction; onClose: () => void }) {
+  const qc = useQueryClient()
+  const [reference, setReference] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState<string | null>(null)
+  const { kind, group } = pending
+  const ids = group.members.map((m) => m.participant_id)
+  const text = ACTION_TEXT[kind]
+
+  const preview = useQuery({
+    queryKey: ['closing', 'merge-preview', ids.join(',')],
+    queryFn: () => postJson<MergePreview>('/api/closing/same-branch-merge', { participant_ids: ids, dry_run: true }),
+    enabled: kind === 'merge',
+  })
+
+  async function run() {
+    setBusy(true)
+    setFailed(null)
+    try {
+      if (kind === 'link') await postJson('/api/closing/links', { participant_ids: ids, reference })
+      if (kind === 'merge')
+        await postJson('/api/closing/same-branch-merge', { participant_ids: ids, reference, dry_run: false })
+      if (kind === 'cancel') await postJson(`/api/closing/links/${group.link_group_key}/cancel`, { reference })
+      await qc.invalidateQueries({ queryKey: ['closing'] })
+      onClose()
+    } catch (e) {
+      setFailed(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Card>
+      <CardBody className="space-y-3">
+        <div className="text-sm font-semibold text-slate-900">{text.title}</div>
+        <ul className="text-sm text-slate-700 list-disc pl-5">
+          {group.members.map((m) => (
+            <li key={m.participant_id}>
+              <span className="font-mono text-xs text-slate-500">{m.branch_id}</span>{' '}
+              {[m.prefix, m.first_name, m.last_name].filter(Boolean).join(' ')} — {num(m.minutes)} นาที
+              {kind === 'merge' && preview.data?.keep_id === m.participant_id ? ' (รายการหลัก)' : ''}
+            </li>
+          ))}
+        </ul>
+        <div className="text-sm text-slate-600">{text.effect}</div>
+        {kind === 'link' && (
+          <div className="text-sm text-slate-600">
+            นาทีสำหรับใบประกาศหลังจับคู่: {num(group.combined_minutes_capped)} (รวมตรงๆ {num(group.combined_minutes)})
+          </div>
+        )}
+        {kind === 'merge' &&
+          (preview.data ? (
+            <div className="text-sm text-slate-600">
+              จะย้าย {num(preview.data.records_moved)} บันทึก ({num(preview.data.minutes_moved)} นาที) ·
+              วันที่ซ้อนกับรายการหลัก {num(preview.data.same_day_overlaps)} วัน
+            </div>
+          ) : (
+            <QueryState isLoading={preview.isLoading} error={preview.error} />
+          ))}
+        <div className="flex items-center gap-2 flex-wrap">
+          <ReferenceInput value={reference} onChange={setReference} />
+          <Button
+            size="sm"
+            disabled={busy || reference.trim().length < 3 || (kind === 'merge' && !preview.data)}
+            onClick={run}
+          >
+            {busy ? 'กำลังบันทึก…' : text.confirm}
+          </Button>
+          <Button size="sm" variant="secondary" disabled={busy} onClick={onClose}>
+            ปิด
+          </Button>
+        </div>
+        {failed && <ErrorMessage>{failed}</ErrorMessage>}
+      </CardBody>
+    </Card>
+  )
+}
+
 type DuplicateMode = 'cross_branch' | 'same_branch' | 'similar'
 
 const DUPLICATE_MODES: Array<{ key: DuplicateMode; label: string; query: string; note: string }> = [
@@ -295,6 +444,7 @@ const DUPLICATE_MODES: Array<{ key: DuplicateMode; label: string; query: string;
 function DuplicatesTab() {
   const [mode, setMode] = useState<DuplicateMode>('cross_branch')
   const [search, setSearch] = useState('')
+  const [pending, setPending] = useState<PendingAction | null>(null)
   const current = DUPLICATE_MODES.find((m) => m.key === mode)!
   const { data, isLoading, error } = useQuery({
     queryKey: ['closing', 'duplicates', mode],
@@ -322,6 +472,7 @@ function DuplicatesTab() {
           {num(groups.length)} กลุ่ม{search.trim() ? ` (จากทั้งหมด ${num(data.count)})` : ''} — {current.note}
         </div>
       )}
+      {pending && <ActionPanel key={`${pending.kind}|${pending.group.key}`} pending={pending} onClose={() => setPending(null)} />}
       {!data ? (
         <QueryState isLoading={isLoading} error={error} />
       ) : groups.length === 0 ? (
@@ -339,6 +490,7 @@ function DuplicatesTab() {
               <Th align="right">ถ้ารวม (ตรงๆ)</Th>
               <Th align="right">ถ้ารวม (ไม่เกิน {data.daily_cap}/วัน)</Th>
               <Th align="right">วันที่ซ้อนกัน</Th>
+              <Th>ดำเนินการ</Th>
             </tr>
           </Thead>
           <tbody>
@@ -360,6 +512,24 @@ function DuplicatesTab() {
                     {mi === 0 ? num(g.combined_minutes_capped) : ''}
                   </Td>
                   <Td align="right">{mi === 0 ? num(g.overlap_days) : ''}</Td>
+                  <Td>
+                    {mi !== 0 ? null : g.link_group_key ? (
+                      <span className="inline-flex items-center gap-2">
+                        <Badge tone="green">จับคู่แล้ว</Badge>
+                        <Button size="sm" variant="secondary" onClick={() => setPending({ kind: 'cancel', group: g })}>
+                          ยกเลิก
+                        </Button>
+                      </span>
+                    ) : g.mergeable ? (
+                      <Button size="sm" variant="secondary" onClick={() => setPending({ kind: 'merge', group: g })}>
+                        รวมในสาขา
+                      </Button>
+                    ) : (
+                      <Button size="sm" variant="secondary" onClick={() => setPending({ kind: 'link', group: g })}>
+                        จับคู่เป็นคนเดียวกัน
+                      </Button>
+                    )}
+                  </Td>
                 </Tr>
               )),
             )}
@@ -536,6 +706,7 @@ function ImpactTab() {
 const EXPORTS: Array<{ kind: ExportKind; title: string; detail: string }> = [
   { kind: 'branches', title: 'สรุปรายสาขา', detail: 'นาทีของสาขา นาทีหน่วยงานภายนอก จำนวนผู้ร่วม' },
   { kind: 'organizations', title: 'สรุปรายหน่วยงาน', detail: 'บันทึกรายกลุ่มของแต่ละหน่วยงาน/โรงเรียน/วัด' },
+  { kind: 'certificates', title: 'รายชื่อสำหรับออกใบประกาศ', detail: 'หนึ่งแถวต่อหนึ่งคน นาทีไม่เกิน 15/วัน รวมคู่ที่จับไว้และแถวที่ถูกกันตอน sync — มีชื่อ-นามสกุล' },
   { kind: 'participants', title: 'สรุปรายบุคคล', detail: 'นาที วัน และสถานะชื่อซ้ำ — มีชื่อ-นามสกุล' },
   { kind: 'duplicates', title: 'รายชื่อคนซ้ำ', detail: 'ข้ามสาขาและในสาขา พร้อมยอดถ้ารวม — มีชื่อ-นามสกุล' },
   { kind: 'impact', title: 'ผลกระทบรายสาขา', detail: 'จำนวนคนและนาทีที่เกี่ยวกับการรวมคนซ้ำและแถวที่ถูกกัน ต่อสาขา' },
@@ -578,6 +749,86 @@ function ExportTab() {
           </div>
         </CardBody>
       </Card>
+    </div>
+  )
+}
+
+// ─── Tab: ประวัติการดำเนินการ ────────────────────────────────────────────────
+
+const ACTION_LABEL: Record<string, string> = {
+  link_create: 'จับคู่',
+  link_cancel: 'ยกเลิกการจับคู่',
+  same_branch_merge: 'รวมในสาขา',
+  same_branch_merge_undo: 'ย้อนการรวมในสาขา',
+}
+
+function HistoryTab() {
+  const qc = useQueryClient()
+  const [undoId, setUndoId] = useState<number | null>(null)
+  const [reference, setReference] = useState('')
+  const [failed, setFailed] = useState<string | null>(null)
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['closing', 'actions'],
+    queryFn: () => getJson<{ count: number; actions: ClosingAction[] }>('/api/closing/actions'),
+  })
+  if (!data) return <QueryState isLoading={isLoading} error={error} />
+
+  async function undo(id: number) {
+    setFailed(null)
+    try {
+      await postJson(`/api/closing/actions/${id}/undo`, { reference })
+      setUndoId(null)
+      setReference('')
+      await qc.invalidateQueries({ queryKey: ['closing'] })
+    } catch (e) {
+      setFailed(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  if (data.actions.length === 0) return <EmptyState>ยังไม่มีการดำเนินการ</EmptyState>
+  return (
+    <div className="space-y-4">
+      {failed && <ErrorMessage>{failed}</ErrorMessage>}
+      <Table>
+        <Thead>
+          <tr>
+            <Th>เวลา</Th>
+            <Th>การดำเนินการ</Th>
+            <Th>อ้างอิง</Th>
+            <Th>รหัสที่เกี่ยวข้อง</Th>
+            <Th>โดย</Th>
+            <Th>ย้อน</Th>
+          </tr>
+        </Thead>
+        <tbody>
+          {data.actions.map((a) => (
+            <Tr key={a.id}>
+              <Td className="whitespace-nowrap">{new Date(a.created_at).toLocaleString('th-TH')}</Td>
+              <Td>
+                {ACTION_LABEL[a.action] ?? a.action}
+                {a.undone_at && <span className="ml-2 text-xs text-slate-500">(ถูกย้อนแล้ว)</span>}
+              </Td>
+              <Td>{a.reference}</Td>
+              <Td className="font-mono text-xs text-slate-600">{JSON.stringify(a.detail)}</Td>
+              <Td>{a.created_by}</Td>
+              <Td>
+                {!a.can_undo ? null : undoId === a.id ? (
+                  <span className="inline-flex items-center gap-2">
+                    <ReferenceInput value={reference} onChange={setReference} />
+                    <Button size="sm" disabled={reference.trim().length < 3} onClick={() => undo(a.id)}>
+                      ยืนยันย้อน
+                    </Button>
+                  </span>
+                ) : (
+                  <Button size="sm" variant="secondary" onClick={() => setUndoId(a.id)}>
+                    ย้อน
+                  </Button>
+                )}
+              </Td>
+            </Tr>
+          ))}
+        </tbody>
+      </Table>
     </div>
   )
 }
