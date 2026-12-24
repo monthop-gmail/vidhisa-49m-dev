@@ -1,4 +1,6 @@
 """Test: Project closing — readiness, duplicates, blocked, exports (read-only, central admin only)."""
+import csv
+import io
 import uuid
 
 import httpx
@@ -102,6 +104,42 @@ class TestClosingReadiness:
         after = client.get("/api/closing/readiness").json()
         n1 = next(c for c in after["checks"] if c["key"] == "out_of_window_dates")["count"]
         assert n1 == n0 + 1
+
+
+class TestClosingYearNormalization:
+    def test_buddhist_year_counts_as_same_day(self, client):
+        ready0 = {c["key"]: c for c in client.get("/api/closing/readiness").json()["checks"]}
+        fn = _alpha()
+        pid = _participant(client, "B025", fn, _alpha())
+        for _ in range(3):
+            _approved_record(client, "B025", pid, 5, "2026-07-10")
+        be_id = _approved_record(client, "B025", pid, 5, "2569-07-10")  # วันเดียวกัน กรอกปีเป็น พ.ศ.
+        typo_id = _approved_record(client, "B025", pid, 5, "2025-07-11")  # ปีพิมพ์ผิด แปลงอัตโนมัติไม่ได้
+
+        text = client.get("/api/closing/export/certificates").content[3:].decode("utf-8")
+        row = next(r for r in csv.DictReader(io.StringIO(text)) if r["first_name"] == fn)
+        assert int(row["minutes_before_cap"]) == 25
+        assert int(row["certificate_minutes"]) == 20  # 15 (วันที่ 10 รวมใบปี พ.ศ. แล้วตัดเพดาน) + 5 (ใบปีผิด นับเป็นอีกวัน)
+        assert int(row["minutes_year_fixed"]) == 5
+        assert int(row["minutes_out_of_window"]) == 5
+        assert int(row["days_over_cap"]) == 1
+
+        ready1 = {c["key"]: c for c in client.get("/api/closing/readiness").json()["checks"]}
+        assert ready1["year_as_buddhist_era"]["count"] == ready0["year_as_buddhist_era"]["count"] + 1
+        assert ready1["out_of_window_dates"]["count"] == ready0["out_of_window_dates"]["count"] + 1
+        assert ready1["over_daily_cap"]["count"] == ready0["over_daily_cap"]["count"] + 1
+
+        issues = client.get("/api/closing/export/date_issues").content[3:].decode("utf-8").splitlines()
+        ids = {line.split(",")[0] for line in issues[1:]}
+        assert str(typo_id) in ids and str(be_id) not in ids
+
+    def test_two_sessions_same_day_are_not_duplicates(self, client):
+        before = {c["key"]: c for c in client.get("/api/closing/readiness").json()["checks"]}
+        pid = _participant(client, "B025", _alpha(), _alpha())
+        _approved_record(client, "B025", pid, 5, "2026-07-12")
+        _approved_record(client, "B025", pid, 5, "2026-07-12")  # รอบที่สองของวัน รวม 10 นาที ไม่เกินเพดาน
+        after = {c["key"]: c for c in client.get("/api/closing/readiness").json()["checks"]}
+        assert after["duplicate_individual_records"]["count"] == before["duplicate_individual_records"]["count"]
 
 
 class TestClosingDuplicates:
@@ -215,6 +253,7 @@ class TestClosingExport:
             "blocked": "name",
             "impact": "branch_id",
             "certificates": "prefix",
+            "date_issues": "record_id",
         }
         for kind, first_col in expected.items():
             r = client.get(f"/api/closing/export/{kind}")

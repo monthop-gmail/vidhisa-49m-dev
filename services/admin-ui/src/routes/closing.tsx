@@ -150,7 +150,7 @@ type BranchImpact = {
 
 type Impact = { count: number; totals: Partial<Omit<BranchImpact, 'branch_id' | 'branch_name'>>; branches: BranchImpact[] }
 
-type ExportKind = 'branches' | 'organizations' | 'participants' | 'certificates' | 'duplicates' | 'blocked' | 'impact'
+type ExportKind = 'branches' | 'organizations' | 'participants' | 'certificates' | 'duplicates' | 'blocked' | 'impact' | 'date_issues'
 
 // ─── API helpers ─────────────────────────────────────────────────────────────
 
@@ -710,6 +710,7 @@ const EXPORTS: Array<{ kind: ExportKind; title: string; detail: string }> = [
   { kind: 'participants', title: 'สรุปรายบุคคล', detail: 'นาที วัน และสถานะชื่อซ้ำ — มีชื่อ-นามสกุล' },
   { kind: 'duplicates', title: 'รายชื่อคนซ้ำ', detail: 'ข้ามสาขาและในสาขา พร้อมยอดถ้ารวม — มีชื่อ-นามสกุล' },
   { kind: 'impact', title: 'ผลกระทบรายสาขา', detail: 'จำนวนคนและนาทีที่เกี่ยวกับการรวมคนซ้ำและแถวที่ถูกกัน ต่อสาขา' },
+  { kind: 'date_issues', title: 'วันที่ที่ต้องแก้ทีละใบ', detail: 'บันทึกที่วันที่อยู่นอกช่วงโครงการและแปลงปีอัตโนมัติไม่ได้ — มีเฉพาะรหัสบันทึกและสาขา' },
   { kind: 'blocked', title: 'ถูกกันตอน sync', detail: 'คนที่ระบบไม่นับเพราะชื่ออยู่สาขาอื่น — มีชื่อ-นามสกุล' },
 ]
 
