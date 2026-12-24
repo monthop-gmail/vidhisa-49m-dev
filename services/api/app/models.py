@@ -271,6 +271,7 @@ class SyncBlockedRow(Base):
     sheet_row = Column(Integer)
     first_seen_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     last_seen_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    missing_since = Column(DateTime(timezone=True))  # sync ไม่พบแถวนี้ใน sheet ตั้งแต่เมื่อไร · NULL = ยังอยู่ใน sheet
 
 
 class BranchViewLog(Base):

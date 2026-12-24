@@ -43,11 +43,12 @@ async def _log_action(
 
 
 async def _approved_participants(db: AsyncSession, ids: list[int]) -> list[Any]:
+    """ผู้เข้าร่วมตามรหัส — ล็อกแถวไว้จนจบ transaction กันการรวม/จับคู่คนเดียวกันพร้อมกัน."""
     rows = (
         await db.execute(
             text("""
         SELECT id, branch_id, member_code, first_name, last_name
-        FROM participants WHERE id = ANY(:ids) AND status = 'approved' ORDER BY id
+        FROM participants WHERE id = ANY(:ids) AND status = 'approved' ORDER BY id FOR UPDATE
     """),
             {"ids": ids},
         )
@@ -325,6 +326,18 @@ async def same_branch_merge(
         text("UPDATE records SET participant_id = :keep WHERE participant_id = ANY(:losers)"),
         {"keep": keep_id, "losers": loser_ids},
     )
+    # แถวที่ถูกกันตอน sync ของรายการที่ถูกรวมต้องตามไปด้วย ไม่อย่างนั้นนาทีหายจากใบประกาศ
+    moved_blocked: dict[str, list[int]] = {}
+    for loser_id in loser_ids:
+        result = await db.execute(
+            text("""
+            UPDATE sync_blocked_rows SET registered_participant_id = :keep
+            WHERE registered_participant_id = :loser RETURNING id
+        """),
+            {"keep": keep_id, "loser": loser_id},
+        )
+        if blocked_ids := sorted(result.scalars().all()):
+            moved_blocked[str(loser_id)] = blocked_ids
     await db.execute(
         text("UPDATE participants SET status = 'rejected' WHERE id = ANY(:losers)"),
         {"losers": loser_ids},
@@ -334,7 +347,13 @@ async def same_branch_merge(
         "same_branch_merge",
         reference,
         body.note,
-        {"branch_id": people[0].branch_id, "keep_id": keep_id, "merged_ids": loser_ids, "moved_records": moved_map},
+        {
+            "branch_id": people[0].branch_id,
+            "keep_id": keep_id,
+            "merged_ids": loser_ids,
+            "moved_records": moved_map,
+            "moved_blocked": moved_blocked,
+        },
         user.username,
     )
     await db.commit()
@@ -368,7 +387,7 @@ async def list_actions(
                 "action": r.action,
                 "reference": r.reference,
                 "note": r.note,
-                "detail": {k: v for k, v in r.detail.items() if k != "moved_records"}
+                "detail": {k: v for k, v in r.detail.items() if k not in ("moved_records", "moved_blocked")}
                 | (
                     {"records_moved": sum(len(v) for v in r.detail["moved_records"].values())}
                     if "moved_records" in r.detail
@@ -410,6 +429,21 @@ async def undo_action(
 
     detail = row.detail
     keep_id = int(detail["keep_id"])
+    later = (
+        await db.execute(
+            text("""
+        SELECT id FROM closing_actions
+        WHERE action = 'same_branch_merge' AND undone_at IS NULL AND id > :id
+          AND detail->'merged_ids' @> to_jsonb(CAST(:keep AS INTEGER))
+        ORDER BY id DESC LIMIT 1
+    """),
+            {"id": action_id, "keep": keep_id},
+        )
+    ).scalar_one_or_none()
+    if later is not None:
+        raise _error(
+            409, "UNDO_LATER_MERGE_FIRST", f"รายการหลักถูกรวมต่อไปอีกในรายการที่ {later} — ย้อนรายการที่ {later} ก่อน"
+        )
     restored = 0
     for loser_id, record_ids in detail["moved_records"].items():
         result = await db.execute(
@@ -420,6 +454,14 @@ async def undo_action(
             {"loser": int(loser_id), "rids": record_ids, "keep": keep_id},
         )
         restored += len(result.all())
+    for loser_id, blocked_ids in detail.get("moved_blocked", {}).items():
+        await db.execute(
+            text("""
+            UPDATE sync_blocked_rows SET registered_participant_id = :loser
+            WHERE id = ANY(:ids) AND registered_participant_id = :keep
+        """),
+            {"loser": int(loser_id), "ids": blocked_ids, "keep": keep_id},
+        )
     await db.execute(
         text("UPDATE participants SET status = 'approved' WHERE id = ANY(:ids) AND status = 'rejected'"),
         {"ids": [int(i) for i in detail["merged_ids"]]},
