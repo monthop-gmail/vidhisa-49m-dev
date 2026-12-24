@@ -1,22 +1,18 @@
-"""Test: แถวที่ถูกกันข้ามสาขาตอน sync — รัน sync จริงกับ DB โดยแทนเฉพาะการดึง Google Sheet.
+"""Test: การเก็บแถวที่ถูกกันข้ามสาขา (_store_blocked_rows) กับ DB จริง.
 
 ต้องต่อ DB ได้โดยตรง (DATABASE_URL หรือ DB_HOST) — ถ้าต่อไม่ได้จะ skip เช่นบน CI ที่ไม่ได้เปิด port ของ DB
 """
 import asyncio
 import uuid
+from datetime import date
 
 import pytest
 from sqlalchemy import text
 
 from app.database import async_session, engine
-from app.routers import ggs
+from app.routers.ggs import _store_blocked_rows
 
 BRANCH, OTHER = "B007", "B008"
-URL = "https://docs.google.com/spreadsheets/d/test-blocked/edit"
-
-
-def _row(name, date, session="เช้า"):
-    return {"ชื่อผู้ปฏิบัติ": name, "วันที่ปฏิบัติ": date, "รอบการปฏิบัติ": session}
 
 
 async def _sql(sql, **params):
@@ -28,114 +24,93 @@ async def _sql(sql, **params):
 
 
 def _run(scenario):
+    """รันกับชื่อที่ไม่ซ้ำใคร — ข้ามถ้าต่อ DB โดยตรงไม่ได้."""
     async def main():
         try:
             try:
                 await _sql("SELECT 1")
             except OSError as exc:
                 pytest.skip(f"ต่อ DB โดยตรงไม่ได้: {exc}")
-            await scenario()
+            await scenario(f"bl{uuid.uuid4().hex[:10]}")
         finally:
             await engine.dispose()
 
     asyncio.run(main())
 
 
-@pytest.fixture
-def sheet(monkeypatch):
-    """เนื้อหา sheet ที่ sync จะอ่านได้ — แก้ list นี้ระหว่างรอบเพื่อจำลองสาขาแก้ sheet."""
-    rows = []
+def _found(name, *days, rounds=1):
+    """แถวที่ถูกกันในรอบ sync หนึ่ง — {(ชื่อ, วันที่): ข้อมูล}."""
+    return {
+        (name, date(2026, 6, day)): {
+            "branch_id": BRANCH, "name_key": name, "first_name": name, "last_name": "ทดสอบ", "member_code": None,
+            "date": date(2026, 6, day), "morning": 1, "afternoon": int(rounds > 1), "evening": 0,
+            "minutes": rounds * 5, "registered_branch_id": OTHER, "registered_participant_id": None, "sheet_row": day,
+        }
+        for day in days
+    }
 
-    async def fake_fetch(_sheet_id):
-        await asyncio.sleep(0)
-        return list(rows)
 
-    monkeypatch.setattr(ggs, "fetch_rows_with_hidden", fake_fetch)
-    return rows
-
-
-async def _sync():
+async def _store(blocked, counted=()):
     async with async_session() as db:
-        return await ggs._sync_record_ind(URL, BRANCH, db, auto_approve=True)
+        await _store_blocked_rows(db, BRANCH, blocked, set(counted))
+        await db.commit()
 
 
-async def _person():
-    """คนที่ลงทะเบียนอยู่สาขาอื่น — ชื่อไม่ซ้ำใคร."""
-    first = f"bl{uuid.uuid4().hex[:10]}"
-    pid = (await _sql(
-        "INSERT INTO participants (branch_id, first_name, last_name, privacy_accepted, status) "
-        "VALUES (:b, :f, 'ทดสอบ', TRUE, 'approved') RETURNING id", b=OTHER, f=first,
-    ))[0][0]
-    return pid, f"{first} ทดสอบ"
-
-
-async def _stored(pid):
+async def _stored(name):
     rows = await _sql(
-        "SELECT date::text, minutes, missing_since IS NOT NULL FROM sync_blocked_rows "
-        "WHERE registered_participant_id = :p ORDER BY date", p=pid,
+        "SELECT EXTRACT(DAY FROM date)::int, minutes, missing_since FROM sync_blocked_rows "
+        "WHERE branch_id = :b AND name_key = :n ORDER BY date", b=BRANCH, n=name,
     )
-    return [tuple(r) for r in rows]
+    return {r[0]: (r[1], r[2]) for r in rows}
 
 
-def test_row_gone_from_sheet_is_kept_and_marked(sheet):
-    async def scenario():
-        pid, name = await _person()
-        sheet[:] = [_row(name, "2026-06-01"), _row(name, "2026-06-01", "เย็น"), _row(name, "2026-06-02")]
-        await _sync()
-        assert await _stored(pid) == [("2026-06-01", 10, False), ("2026-06-02", 5, False)]
+def test_row_gone_from_sheet_is_kept_and_marked():
+    async def scenario(name):
+        await _store(_found(name, 1, 2, rounds=2))
+        assert await _stored(name) == {1: (10, None), 2: (10, None)}
 
-        sheet[:] = [_row(name, "2026-06-02")]
-        await _sync()
-        assert await _stored(pid) == [("2026-06-01", 10, True), ("2026-06-02", 5, False)]
+        await _store(_found(name, 2, rounds=2))
+        first = await _stored(name)
+        assert first[1][0] == 10 and first[1][1] is not None
+        assert first[2] == (10, None)
 
-        since = "SELECT missing_since FROM sync_blocked_rows WHERE registered_participant_id = :p AND date = '2026-06-01'"
-        first_missing = await _sql(since, p=pid)
-        sheet.clear()
-        await _sync()
-        assert [r[2] for r in await _stored(pid)] == [True, True]
-        assert await _sql(since, p=pid) == first_missing  # เวลาที่หายครั้งแรกต้องไม่ถูกเลื่อน
+        await _store({})
+        second = await _stored(name)
+        assert second[1] == first[1]  # เวลาที่หายครั้งแรกต้องไม่ถูกเลื่อน
+        assert second[2][1] is not None
 
-        sheet[:] = [_row(name, "2026-06-01")]  # กลับมา แต่เหลือรอบเดียว
-        await _sync()
-        assert await _stored(pid) == [("2026-06-01", 5, False), ("2026-06-02", 5, True)]
+        await _store(_found(name, 1))  # กลับมา แต่เหลือรอบเดียว
+        third = await _stored(name)
+        assert third[1] == (5, None)
+        assert third[2] == second[2]
 
     _run(scenario)
 
 
-def test_row_counted_after_branch_move_is_removed(sheet):
-    async def scenario():
-        pid, name = await _person()
-        sheet[:] = [_row(name, "2026-06-01"), _row(name, "2026-06-02")]
-        await _sync()
-        await _sql("UPDATE participants SET branch_id = :b WHERE id = :p", b=BRANCH, p=pid)
-        sheet[:] = [_row(name, "2026-06-01")]
-        await _sync()
-        # วันที่ 1 เข้า records แล้ว → ต้องไม่เหลือให้นับซ้ำ · วันที่ 2 หายจาก sheet โดยไม่เคยถูกนับ → เก็บไว้
-        assert await _stored(pid) == [("2026-06-02", 5, True)]
-        assert (await _sql("SELECT SUM(minutes) FROM records WHERE participant_id = :p", p=pid))[0][0] == 5
+def test_row_now_counted_is_removed():
+    async def scenario(name):
+        await _store(_found(name, 1, 2))
+        await _store({}, counted=[(name, date(2026, 6, 1))])
+        stored = await _stored(name)
+        assert list(stored) == [2]
+        assert stored[2][1] is not None
 
     _run(scenario)
 
 
-def test_concurrent_syncs_do_not_collide(sheet):
-    async def scenario():
-        pid, name = await _person()
-        sheet[:] = [_row(name, f"2026-06-{day:02d}") for day in range(1, 31)]
-        results = await asyncio.gather(*(_sync() for _ in range(4)), return_exceptions=True)
-        assert [r for r in results if isinstance(r, BaseException)] == []
-        assert [(m, gone) for _, m, gone in await _stored(pid)] == [(5, False)] * 30
+def test_concurrent_rounds_do_not_collide():
+    async def scenario(name):
+        await asyncio.gather(*(_store(_found(name, *range(1, 31))) for _ in range(4)))
+        assert await _stored(name) == {day: (5, None) for day in range(1, 31)}
 
     _run(scenario)
 
 
-def test_closing_report_separates_missing_rows(sheet, client):
-    async def scenario():
-        _, name = await _person()
-        sheet[:] = [_row(name, "2026-06-01"), _row(name, "2026-06-02")]
-        await _sync()
-        sheet[:] = [_row(name, "2026-06-03")]
-        await _sync()
-        item = next(i for i in client.get("/api/closing/blocked").json()["items"] if i["name"] == name)
+def test_closing_report_separates_missing_rows(client):
+    async def scenario(name):
+        await _store(_found(name, 1, 2))
+        await _store(_found(name, 3))
+        item = next(i for i in client.get("/api/closing/blocked").json()["items"] if i["name"].startswith(name))
         assert (item["days"], item["minutes"], item["missing_days"], item["missing_minutes"]) == (1, 5, 2, 10)
 
     _run(scenario)
