@@ -248,7 +248,7 @@
 
 ## 6. สาขา — ตรวจสอบยอด (Branch Admin)
 
-### GET /api/branch/{branch_id}/pending — รายการรออนุมัติ
+### GET /api/branch/{branch_id}/pending — รายการรออนุมัติ (ต้อง login)
 
 ```json
 [
@@ -291,6 +291,8 @@
 
 ### GET /api/organizations — รายการองค์กรทั้งหมด
 
+ไม่ login ก็เรียกได้ (dashboard สาธารณะใช้) แต่ `email` และ `contact` จะเป็น `null`
+
 ```json
 [
   {
@@ -302,7 +304,7 @@
 ]
 ```
 
-### GET /api/organizations/{org_id} — ดูรายละเอียดองค์กร
+### GET /api/organizations/{org_id} — ดูรายละเอียดองค์กร (ต้อง login)
 
 ### POST /api/organizations — สร้างองค์กรใหม่
 
@@ -329,7 +331,7 @@
 
 ### PUT /api/organizations/{org_id} — แก้ไของค์กร
 
-### GET /api/organizations/export — ดาวน์โหลด CSV (UTF-8 BOM)
+### GET /api/organizations/export — ดาวน์โหลด CSV (UTF-8 BOM, ต้อง login)
 
 ### POST /api/organizations/import — อัพโหลด CSV (upsert)
 
@@ -365,7 +367,7 @@
 
 ## 9. ผู้เข้าร่วม (Participants)
 
-### GET /api/participants — รายการผู้เข้าร่วมรายบุคคล
+### GET /api/participants — รายการผู้เข้าร่วมรายบุคคล (ต้อง login)
 
 **Query:** `?branch_id=B001`
 
@@ -382,7 +384,7 @@
 ]
 ```
 
-### GET /api/participants/{id} — ดูรายละเอียดผู้เข้าร่วม
+### GET /api/participants/{id} — ดูรายละเอียดผู้เข้าร่วม (ต้อง login)
 
 ### POST /api/participants — ลงทะเบียนผู้เข้าร่วมใหม่
 
@@ -404,7 +406,7 @@
 
 ### PUT /api/participants/{id} — แก้ไขข้อมูลผู้เข้าร่วม
 
-### GET /api/participants/export — ดาวน์โหลด CSV (UTF-8 BOM)
+### GET /api/participants/export — ดาวน์โหลด CSV (UTF-8 BOM, ต้อง login)
 
 **Query:** `?branch_id=B001`
 
