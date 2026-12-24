@@ -72,6 +72,7 @@ type Member = {
 
 type DuplicateGroup = {
   key: string
+  confidence: 'exact' | 'similar'
   scope: 'cross_branch' | 'same_branch'
   branch_ids: string[]
   combined_minutes: number
@@ -107,7 +108,25 @@ type Blocked = {
   truncated_branches: Array<{ branch_id: string; error_count: number; stored: number }>
 }
 
-type ExportKind = 'branches' | 'organizations' | 'participants' | 'duplicates' | 'blocked'
+type BranchImpact = {
+  branch_id: string
+  branch_name: string | null
+  cross_branch_people: number
+  cross_branch_minutes: number
+  similar_people: number
+  similar_minutes: number
+  same_branch_groups: number
+  same_branch_extra_rows: number
+  blocked_people: number
+  blocked_days: number
+  blocked_minutes: number
+  registered_here_blocked_elsewhere_people: number
+  registered_here_blocked_elsewhere_minutes: number
+}
+
+type Impact = { count: number; totals: Partial<Omit<BranchImpact, 'branch_id' | 'branch_name'>>; branches: BranchImpact[] }
+
+type ExportKind = 'branches' | 'organizations' | 'participants' | 'duplicates' | 'blocked' | 'impact'
 
 // ─── API helpers ─────────────────────────────────────────────────────────────
 
@@ -136,12 +155,13 @@ const num = (n: number | null | undefined) => (n == null ? '—' : n.toLocaleStr
 
 // ─── Page ────────────────────────────────────────────────────────────────────
 
-type TabKey = 'readiness' | 'duplicates' | 'blocked' | 'export'
+type TabKey = 'readiness' | 'duplicates' | 'blocked' | 'impact' | 'export'
 
 const TABS: Array<{ key: TabKey; label: string }> = [
   { key: 'readiness', label: 'ตรวจความพร้อม' },
   { key: 'duplicates', label: 'คนซ้ำ' },
   { key: 'blocked', label: 'ถูกกันตอน sync' },
+  { key: 'impact', label: 'ผลกระทบรายสาขา' },
   { key: 'export', label: 'สรุปและส่งออก' },
 ]
 
@@ -178,9 +198,27 @@ function ClosingPage() {
       {tab === 'readiness' && <ReadinessTab />}
       {tab === 'duplicates' && <DuplicatesTab />}
       {tab === 'blocked' && <BlockedTab />}
+      {tab === 'impact' && <ImpactTab />}
       {tab === 'export' && <ExportTab />}
     </div>
   )
+}
+
+function SearchBox({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <input
+      type="search"
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      placeholder="ค้นหาชื่อ หรือรหัส/ชื่อสาขา"
+      className="h-8 w-64 rounded-md border border-slate-300 px-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+    />
+  )
+}
+
+const matches = (query: string, ...fields: Array<string | null | undefined>) => {
+  const q = query.trim().toLowerCase()
+  return !q || fields.some((f) => (f ?? '').toLowerCase().includes(q))
 }
 
 function QueryState({ isLoading, error }: { isLoading: boolean; error: unknown }) {
@@ -246,31 +284,48 @@ function ReadinessTab() {
 
 // ─── Tab: คนซ้ำ ──────────────────────────────────────────────────────────────
 
+type DuplicateMode = 'cross_branch' | 'same_branch' | 'similar'
+
+const DUPLICATE_MODES: Array<{ key: DuplicateMode; label: string; query: string; note: string }> = [
+  { key: 'cross_branch', label: 'ข้ามสาขา', query: 'scope=cross_branch&confidence=exact', note: 'ชื่อ-นามสกุลตรงกัน อยู่มากกว่า 1 สาขา' },
+  { key: 'same_branch', label: 'ในสาขาเดียวกัน', query: 'scope=same_branch&confidence=exact', note: 'ชื่อ-นามสกุลตรงกัน ลงทะเบียนซ้ำในสาขาเดียว' },
+  { key: 'similar', label: 'สะกดใกล้เคียง', query: 'scope=all&confidence=similar', note: 'สะกดต่างกัน 1 ตัวอักษร — อาจเป็นคนเดียวกันหรือคนละคน ต้องให้สาขายืนยัน' },
+]
+
 function DuplicatesTab() {
-  const [scope, setScope] = useState<'cross_branch' | 'same_branch'>('cross_branch')
+  const [mode, setMode] = useState<DuplicateMode>('cross_branch')
+  const [search, setSearch] = useState('')
+  const current = DUPLICATE_MODES.find((m) => m.key === mode)!
   const { data, isLoading, error } = useQuery({
-    queryKey: ['closing', 'duplicates', scope],
-    queryFn: () => getJson<Duplicates>(`/api/closing/duplicates?scope=${scope}`),
+    queryKey: ['closing', 'duplicates', mode],
+    queryFn: () => getJson<Duplicates>(`/api/closing/duplicates?${current.query}`),
   })
+  const groups = (data?.groups ?? []).filter((g) =>
+    g.members.some((m) => matches(search, m.first_name, m.last_name, m.branch_id, m.branch_name, m.member_code)),
+  )
 
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-2 flex-wrap">
-        <Button size="sm" variant={scope === 'cross_branch' ? 'primary' : 'secondary'} onClick={() => setScope('cross_branch')}>
-          ข้ามสาขา
-        </Button>
-        <Button size="sm" variant={scope === 'same_branch' ? 'primary' : 'secondary'} onClick={() => setScope('same_branch')}>
-          ในสาขาเดียวกัน
-        </Button>
-        {data && <span className="text-sm text-slate-600">{num(data.count)} กลุ่ม — เทียบจากชื่อ-นามสกุลเท่านั้น</span>}
+        {DUPLICATE_MODES.map((m) => (
+          <Button key={m.key} size="sm" variant={mode === m.key ? 'primary' : 'secondary'} onClick={() => setMode(m.key)}>
+            {m.label}
+          </Button>
+        ))}
+        <SearchBox value={search} onChange={setSearch} />
         <div className="ml-auto">
           <DownloadButton kind="duplicates">ดาวน์โหลด CSV (ทุกกลุ่ม)</DownloadButton>
         </div>
       </div>
+      {data && (
+        <div className="text-sm text-slate-600">
+          {num(groups.length)} กลุ่ม{search.trim() ? ` (จากทั้งหมด ${num(data.count)})` : ''} — {current.note}
+        </div>
+      )}
       {!data ? (
         <QueryState isLoading={isLoading} error={error} />
-      ) : data.groups.length === 0 ? (
-        <EmptyState>ไม่พบชื่อซ้ำ</EmptyState>
+      ) : groups.length === 0 ? (
+        <EmptyState>ไม่พบรายการ</EmptyState>
       ) : (
         <Table>
           <Thead>
@@ -287,9 +342,9 @@ function DuplicatesTab() {
             </tr>
           </Thead>
           <tbody>
-            {data.groups.map((g, gi) =>
+            {groups.map((g, gi) =>
               g.members.map((m, mi) => (
-                <Tr key={m.participant_id} className={mi === 0 ? 'border-t-2 border-slate-200' : ''}>
+                <Tr key={`${g.key}|${m.participant_id}`} className={mi === 0 ? 'border-t-2 border-slate-200' : ''}>
                   <Td className="text-slate-500">{mi === 0 ? gi + 1 : ''}</Td>
                   <Td>
                     <span className="font-mono text-xs text-slate-500">{m.branch_id}</span> {m.branch_name}
@@ -318,11 +373,15 @@ function DuplicatesTab() {
 // ─── Tab: ถูกกันตอน sync ─────────────────────────────────────────────────────
 
 function BlockedTab() {
+  const [search, setSearch] = useState('')
   const { data, isLoading, error } = useQuery({
     queryKey: ['closing', 'blocked'],
     queryFn: () => getJson<Blocked>('/api/closing/blocked'),
   })
   if (!data) return <QueryState isLoading={isLoading} error={error} />
+  const items = data.items.filter((i) =>
+    matches(search, i.name, i.sheet_branch_id, i.sheet_branch_name, i.registered_branch_id, i.registered_branch_name),
+  )
 
   return (
     <div className="space-y-4">
@@ -331,6 +390,7 @@ function BlockedTab() {
           {num(data.count)} รายการ — คนที่กรอกใน Google Sheet ของสาขาหนึ่ง แต่ระบบไม่นับให้เพราะชื่อลงทะเบียนอยู่อีกสาขา
           นาทีของแถวเหล่านี้ไม่อยู่ในยอดรวม
         </span>
+        <SearchBox value={search} onChange={setSearch} />
         <div className="ml-auto">
           <DownloadButton kind="blocked">ดาวน์โหลด CSV</DownloadButton>
         </div>
@@ -346,7 +406,7 @@ function BlockedTab() {
           {data.truncated_branches.map((t) => t.branch_id).join(', ')})
         </div>
       )}
-      {data.items.length === 0 ? (
+      {items.length === 0 ? (
         <EmptyState>ไม่พบแถวที่ถูกกัน</EmptyState>
       ) : (
         <Table>
@@ -363,7 +423,7 @@ function BlockedTab() {
             </tr>
           </Thead>
           <tbody>
-            {data.items.map((i) => (
+            {items.map((i) => (
               <Tr key={`${i.sheet_branch_id}|${i.name}|${i.registered_branch_id}`}>
                 <Td className="font-medium text-slate-900">{i.name}</Td>
                 <Td>
@@ -389,6 +449,88 @@ function BlockedTab() {
   )
 }
 
+// ─── Tab: ผลกระทบรายสาขา ────────────────────────────────────────────────────
+
+function ImpactTab() {
+  const [search, setSearch] = useState('')
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['closing', 'impact'],
+    queryFn: () => getJson<Impact>('/api/closing/impact'),
+  })
+  if (!data) return <QueryState isLoading={isLoading} error={error} />
+  const rows = data.branches.filter((b) => matches(search, b.branch_id, b.branch_name))
+  const t = data.totals
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-2 flex-wrap">
+        <span className="text-sm text-slate-600">
+          {num(rows.length)} สาขาที่เกี่ยวข้อง — เป็นยอดของคนที่อยู่ในรายการคนซ้ำหรือถูกกัน ยังไม่ใช่ยอดที่จะย้าย
+          เพราะยังไม่ได้ตกลงว่ารวมแล้วนาทีจะอยู่สาขาใด
+        </span>
+        <SearchBox value={search} onChange={setSearch} />
+        <div className="ml-auto">
+          <DownloadButton kind="impact">ดาวน์โหลด CSV</DownloadButton>
+        </div>
+      </div>
+      {rows.length === 0 ? (
+        <EmptyState>ไม่พบสาขาที่เกี่ยวข้อง</EmptyState>
+      ) : (
+        <Table>
+          <Thead>
+            <tr>
+              <Th>สาขา</Th>
+              <Th align="right">ข้ามสาขา (คน)</Th>
+              <Th align="right">นาทีในสาขานี้</Th>
+              <Th align="right">สะกดใกล้เคียง (คน)</Th>
+              <Th align="right">นาทีในสาขานี้</Th>
+              <Th align="right">ซ้ำในสาขา (กลุ่ม)</Th>
+              <Th align="right">รายการที่เกินมา</Th>
+              <Th align="right">ถูกกันที่สาขานี้ (คน)</Th>
+              <Th align="right">นาทีที่ไม่ถูกนับ</Th>
+              <Th align="right">ลงทะเบียนที่นี่ แต่ถูกกันที่อื่น (คน)</Th>
+            </tr>
+          </Thead>
+          <tbody>
+            {rows.map((b) => (
+              <Tr key={b.branch_id}>
+                <Td>
+                  <span className="font-mono text-xs text-slate-500">{b.branch_id}</span> {b.branch_name}
+                </Td>
+                <Td align="right">{num(b.cross_branch_people)}</Td>
+                <Td align="right">{num(b.cross_branch_minutes)}</Td>
+                <Td align="right">{num(b.similar_people)}</Td>
+                <Td align="right">{num(b.similar_minutes)}</Td>
+                <Td align="right">{num(b.same_branch_groups)}</Td>
+                <Td align="right">{num(b.same_branch_extra_rows)}</Td>
+                <Td align="right">{num(b.blocked_people)}</Td>
+                <Td align="right" className="font-semibold">
+                  {num(b.blocked_minutes)}
+                </Td>
+                <Td align="right">{num(b.registered_here_blocked_elsewhere_people)}</Td>
+              </Tr>
+            ))}
+            {!search.trim() && (
+              <Tr className="border-t-2 border-slate-300 font-semibold">
+                <Td>รวม</Td>
+                <Td align="right">{num(t.cross_branch_people)}</Td>
+                <Td align="right">{num(t.cross_branch_minutes)}</Td>
+                <Td align="right">{num(t.similar_people)}</Td>
+                <Td align="right">{num(t.similar_minutes)}</Td>
+                <Td align="right">{num(t.same_branch_groups)}</Td>
+                <Td align="right">{num(t.same_branch_extra_rows)}</Td>
+                <Td align="right">{num(t.blocked_people)}</Td>
+                <Td align="right">{num(t.blocked_minutes)}</Td>
+                <Td align="right">{num(t.registered_here_blocked_elsewhere_people)}</Td>
+              </Tr>
+            )}
+          </tbody>
+        </Table>
+      )}
+    </div>
+  )
+}
+
 // ─── Tab: สรุปและส่งออก ──────────────────────────────────────────────────────
 
 const EXPORTS: Array<{ kind: ExportKind; title: string; detail: string }> = [
@@ -396,6 +538,7 @@ const EXPORTS: Array<{ kind: ExportKind; title: string; detail: string }> = [
   { kind: 'organizations', title: 'สรุปรายหน่วยงาน', detail: 'บันทึกรายกลุ่มของแต่ละหน่วยงาน/โรงเรียน/วัด' },
   { kind: 'participants', title: 'สรุปรายบุคคล', detail: 'นาที วัน และสถานะชื่อซ้ำ — มีชื่อ-นามสกุล' },
   { kind: 'duplicates', title: 'รายชื่อคนซ้ำ', detail: 'ข้ามสาขาและในสาขา พร้อมยอดถ้ารวม — มีชื่อ-นามสกุล' },
+  { kind: 'impact', title: 'ผลกระทบรายสาขา', detail: 'จำนวนคนและนาทีที่เกี่ยวกับการรวมคนซ้ำและแถวที่ถูกกัน ต่อสาขา' },
   { kind: 'blocked', title: 'ถูกกันตอน sync', detail: 'คนที่ระบบไม่นับเพราะชื่ออยู่สาขาอื่น — มีชื่อ-นามสกุล' },
 ]
 

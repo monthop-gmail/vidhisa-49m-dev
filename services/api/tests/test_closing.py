@@ -8,12 +8,18 @@ ENDPOINTS = [
     "/api/closing/readiness",
     "/api/closing/duplicates",
     "/api/closing/blocked",
+    "/api/closing/impact",
     "/api/closing/export/branches",
 ]
 
 
 def _name():
     return f"cl{uuid.uuid4().hex[:8]}"
+
+
+def _alpha():
+    """ชื่อสุ่มที่ไม่มีตัวเลข — การเทียบสะกดใกล้เคียงข้ามชื่อที่มีตัวเลข."""
+    return "cl" + uuid.uuid4().hex[:10].translate(str.maketrans("0123456789", "ghijklmnop"))
 
 
 def _participant(client, branch_id, first_name, last_name):
@@ -123,10 +129,57 @@ class TestClosingDuplicates:
         same = client.get("/api/closing/duplicates", params={"scope": "same_branch"}).json()["groups"]
         assert all({m["participant_id"] for m in g["members"]} != {p1, p2} for g in same)
 
+    def test_similar_spelling_group(self, client):
+        base, ln = _alpha(), _alpha()
+        # ต่างกัน 1 ตัวอักษรท้ายชื่อ → ไม่ใช่ exact แต่ต้องขึ้นใน similar
+        p1 = _participant(client, "B005", base + "x", ln)
+        p2 = _participant(client, "B006", base + "y", ln)
+        _approved_record(client, "B005", p1, 5, "2026-06-03")
+
+        exact = client.get("/api/closing/duplicates", params={"confidence": "exact"}).json()["groups"]
+        assert all(g["confidence"] == "exact" for g in exact)
+        assert all(not ({p1, p2} <= {m["participant_id"] for m in g["members"]}) for g in exact)
+
+        similar = client.get("/api/closing/duplicates", params={"confidence": "similar"}).json()["groups"]
+        group = next(g for g in similar if {m["participant_id"] for m in g["members"]} == {p1, p2})
+        assert group["confidence"] == "similar"
+        assert group["scope"] == "cross_branch"
+        assert group["combined_minutes"] == 5
+
+    def test_digit_only_difference_is_not_similar(self, client):
+        base, ln = _alpha(), _alpha()
+        p1 = _participant(client, "B005", f"{base}ตัวเลือก 43", ln)
+        p2 = _participant(client, "B006", f"{base}ตัวเลือก 44", ln)
+        similar = client.get("/api/closing/duplicates", params={"confidence": "similar"}).json()["groups"]
+        assert all(not ({p1, p2} <= {m["participant_id"] for m in g["members"]}) for g in similar)
+
+    def test_invalid_confidence(self, client):
+        r = client.get("/api/closing/duplicates", params={"confidence": "nope"})
+        assert r.status_code == 400
+        assert r.json()["detail"]["error"] == "INVALID_CONFIDENCE"
+
     def test_invalid_scope(self, client):
         r = client.get("/api/closing/duplicates", params={"scope": "nope"})
         assert r.status_code == 400
         assert r.json()["detail"]["error"] == "INVALID_SCOPE"
+
+
+class TestClosingImpact:
+    def test_impact_counts_cross_branch_people(self, client):
+        before = {b["branch_id"]: b for b in client.get("/api/closing/impact").json()["branches"]}
+        fn, ln = _name(), _name()
+        p1 = _participant(client, "B007", fn, ln)
+        _participant(client, "B008", f"นาย{fn}", ln)
+        _approved_record(client, "B007", p1, 5, "2026-06-04")
+
+        data = client.get("/api/closing/impact").json()
+        after = {b["branch_id"]: b for b in data["branches"]}
+        for bid, minutes in (("B007", 5), ("B008", 0)):
+            prev = before.get(bid, {"cross_branch_people": 0, "cross_branch_minutes": 0})
+            assert after[bid]["cross_branch_people"] == prev["cross_branch_people"] + 1
+            assert after[bid]["cross_branch_minutes"] == prev["cross_branch_minutes"] + minutes
+        assert data["count"] == len(data["branches"])
+        assert data["totals"]["cross_branch_people"] == sum(b["cross_branch_people"] for b in data["branches"])
 
 
 class TestClosingBlocked:
@@ -160,6 +213,7 @@ class TestClosingExport:
             "participants": "participant_id",
             "duplicates": "group_no",
             "blocked": "name",
+            "impact": "branch_id",
         }
         for kind, first_col in expected.items():
             r = client.get(f"/api/closing/export/{kind}")

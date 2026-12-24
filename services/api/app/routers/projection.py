@@ -38,7 +38,9 @@ async def get_projection(db: AsyncSession = Depends(get_db)):
     estimated_date = None
     if daily_rate_current > 0 and remaining > 0:
         days_to_complete = int(remaining // daily_rate_current)
-        estimated_date = today + timedelta(days=days_to_complete)
+        # ข้อมูลยังน้อยมาก (เช่น DB เพิ่งสร้าง) วันคาดการณ์อาจเลยปี 9999 ซึ่ง date เก็บไม่ได้ → ไม่คาดการณ์
+        if days_to_complete <= (date.max - today).days:
+            estimated_date = today + timedelta(days=days_to_complete)
 
     on_track = daily_rate_current >= daily_rate_needed if daily_rate_needed > 0 else current >= TARGET_MINUTES
 
