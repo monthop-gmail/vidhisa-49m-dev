@@ -97,6 +97,8 @@ type BlockedItem = {
   last_date: string | null
   registered_minutes: number | null
   synced_at: string | null
+  missing_days: number | null
+  missing_minutes: number | null
 }
 
 type Blocked = {
@@ -416,6 +418,7 @@ function BlockedTab() {
               <Th align="right">{data.source === 'table' ? 'วันที่ไม่ถูกนับ' : 'แถวที่ถูกกัน'}</Th>
               <Th align="right">นาทีที่ไม่ถูกนับ</Th>
               <Th>ช่วงวันที่</Th>
+              <Th align="right">นาทีที่หายจาก sheet แล้ว</Th>
               <Th align="right">นาทีที่นับอยู่ในสาขาที่ลงทะเบียน</Th>
             </tr>
           </Thead>
@@ -435,6 +438,7 @@ function BlockedTab() {
                   {num(i.minutes)}
                 </Td>
                 <Td className="text-slate-600">{i.first_date ? `${i.first_date} ถึง ${i.last_date}` : '—'}</Td>
+                <Td align="right">{i.missing_days ? `${num(i.missing_minutes)} (${num(i.missing_days)} วัน)` : '—'}</Td>
                 <Td align="right">{num(i.registered_minutes)}</Td>
               </Tr>
             ))}

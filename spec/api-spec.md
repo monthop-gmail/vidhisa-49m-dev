@@ -15,7 +15,7 @@
 
 ## 1. บันทึกผล (Records)
 
-### GET /api/records — รายการบันทึก
+### GET /api/records — รายการบันทึก (ต้อง login)
 
 **Query:** `?branch_id=B001&record_type=bulk&status=pending`
 
@@ -35,7 +35,7 @@
 ]
 ```
 
-### GET /api/records/export — ดาวน์โหลด CSV (UTF-8 BOM)
+### GET /api/records/export — ดาวน์โหลด CSV (UTF-8 BOM, ต้อง login)
 
 **Query:** `?branch_id=B001&record_type=bulk`
 
@@ -248,7 +248,7 @@
 
 ## 6. สาขา — ตรวจสอบยอด (Branch Admin)
 
-### GET /api/branch/{branch_id}/pending — รายการรออนุมัติ
+### GET /api/branch/{branch_id}/pending — รายการรออนุมัติ (ต้อง login)
 
 ```json
 [
@@ -291,6 +291,8 @@
 
 ### GET /api/organizations — รายการองค์กรทั้งหมด
 
+ไม่ login ก็เรียกได้ (dashboard สาธารณะใช้) แต่ `email` และ `contact` จะเป็น `null`
+
 ```json
 [
   {
@@ -302,7 +304,7 @@
 ]
 ```
 
-### GET /api/organizations/{org_id} — ดูรายละเอียดองค์กร
+### GET /api/organizations/{org_id} — ดูรายละเอียดองค์กร (ต้อง login)
 
 ### POST /api/organizations — สร้างองค์กรใหม่
 
@@ -329,7 +331,7 @@
 
 ### PUT /api/organizations/{org_id} — แก้ไของค์กร
 
-### GET /api/organizations/export — ดาวน์โหลด CSV (UTF-8 BOM)
+### GET /api/organizations/export — ดาวน์โหลด CSV (UTF-8 BOM, ต้อง login)
 
 ### POST /api/organizations/import — อัพโหลด CSV (upsert)
 
@@ -365,7 +367,7 @@
 
 ## 9. ผู้เข้าร่วม (Participants)
 
-### GET /api/participants — รายการผู้เข้าร่วมรายบุคคล
+### GET /api/participants — รายการผู้เข้าร่วมรายบุคคล (ต้อง login)
 
 **Query:** `?branch_id=B001`
 
@@ -382,7 +384,7 @@
 ]
 ```
 
-### GET /api/participants/{id} — ดูรายละเอียดผู้เข้าร่วม
+### GET /api/participants/{id} — ดูรายละเอียดผู้เข้าร่วม (ต้อง login)
 
 ### POST /api/participants — ลงทะเบียนผู้เข้าร่วมใหม่
 
@@ -404,7 +406,7 @@
 
 ### PUT /api/participants/{id} — แก้ไขข้อมูลผู้เข้าร่วม
 
-### GET /api/participants/export — ดาวน์โหลด CSV (UTF-8 BOM)
+### GET /api/participants/export — ดาวน์โหลด CSV (UTF-8 BOM, ต้อง login)
 
 **Query:** `?branch_id=B001`
 
@@ -505,11 +507,12 @@ data: approved
 
 ### GGS (`ggs.py`) — สำคัญสำหรับการดูดข้อมูลจาก Google Sheet
 - `PATCH /api/ggs/set-url` — ตั้ง URL ต่อสาขา (normalize เป็น gviz JSON อัตโนมัติ — รับ `/edit?usp=sharing` ก็ได้)
+  - sync บันทึกรายบุคคล (`ggs_url_record_ind`) อ่าน**แถวที่สาขาซ่อนหรือกรองไว้**ด้วย (gviz ไม่ส่งแถวเหล่านี้ จึงเติมจากไฟล์ export xlsx) · ถ้า export ไม่ได้จะใช้เฉพาะแถวที่มองเห็น
 - `POST /api/ggs/sync-branch` — sync 1 สาขา (รับ `auto_approve: bool` optional)
 - `POST /api/ggs/sync-all` — sync **ทุกสาขาที่มี URL** (central admin) — รวม `auto_approve` default true
 - `POST /api/ggs/sync-org-enrollments` — sync central GGS หน่วยงานภายนอก → สร้าง orgs (`B{xxx}-NN`) pending
 - `DELETE /api/ggs/branch/{branch_id}/records` — ลบ individual records ของสาขา (participants คงอยู่) สำหรับ re-sync ใหม่
-- `GET /api/ggs/sources` — รายการ URL ของทุกสาขา
+- `GET /api/ggs/sources` — รายการ URL ของทุกสาขา (ต้อง login)
 
 > **Background task:** `_auto_sync_loop` ใน `main.py` รัน `sync_all_record_ind(auto_approve=True)` ทุก 6 ชม. (env: `AUTO_SYNC_INTERVAL_SECONDS`, `AUTO_SYNC_ENABLED`)
 
@@ -538,7 +541,7 @@ data: approved
   - `registered_here_blocked_elsewhere_people` / `_minutes`: คนที่ลงทะเบียนที่สาขานี้แต่ไปกรอกที่สาขาอื่น
   - เป็นยอด "ที่เกี่ยวข้อง" ไม่ใช่ยอดที่จะย้าย — ยังไม่มีข้อตกลงว่ารวมแล้วนาทีอยู่สาขาใด
 - `GET /api/closing/blocked` — คนที่กรอกใน Google Sheet ของสาขาหนึ่งแต่ sync ไม่นับ เพราะชื่อลงทะเบียนอยู่สาขาอื่น
-  - `source = "table"`: อ่านจากตาราง `sync_blocked_rows` (ครบทุกแถว) ต่อรายการมี `days`, `minutes`, `first_date`, `last_date`, `registered_minutes`
+  - `source = "table"`: อ่านจากตาราง `sync_blocked_rows` (ครบทุกแถว) ต่อรายการมี `days`, `minutes` (เฉพาะแถวที่ยังอยู่ใน sheet), `missing_days`, `missing_minutes` (แถวที่หายจาก sheet แล้ว), `first_date`, `last_date`, `registered_minutes`
   - `source = "sync_log"`: ตารางยังว่าง (ยังไม่มีรอบ sync หลังติดตั้ง) → ถอยไปอ่าน sync log `record_ind` ล่าสุดของแต่ละสาขา ได้เฉพาะ `blocked_rows` และอาจไม่ครบ (log เก็บ error สูงสุด 100 รายการต่อรอบ → `truncated_branches`)
 - `GET /api/closing/export/{kind}` — CSV (UTF-8 BOM), `kind`: `branches` | `organizations` | `participants` | `duplicates` | `blocked` | `impact` — อื่นๆ → 404 `UNKNOWN_EXPORT`
   - `participants`: หนึ่งแถวต่อหนึ่งรายการลงทะเบียน มี `minutes` (ตามระบบ), `minutes_in_window_capped`, `minutes_out_of_window`, `days_over_cap`, `duplicate_status`
@@ -549,6 +552,8 @@ data: approved
 สิ่งที่เพิ่ม: แถวเหล่านั้นถูกเก็บลง `sync_blocked_rows` เพื่อให้ตัดสินได้ตอนปิดโครงการ
 
 - คีย์: `(branch_id, name_key, date)` — หลายแถวต่อวันรวมรอบแบบ OR (เช้า/กลางวัน/เย็น) เหมือน record ปกติ, `minutes` = จำนวนรอบ x 5
-- ทุกรอบ sync ที่อ่าน sheet ของสาขาได้: แถวที่รอบนี้ไม่ถูกกันแล้วจะถูกลบออก → ตารางตรงกับ sheet ปัจจุบัน
+- ทุกรอบ sync ที่อ่าน sheet ของสาขาได้: แถวเดิมที่รอบนี้นับเข้ายอดได้แล้วจะถูกลบออก ส่วนแถวที่ไม่พบใน sheet **เก็บไว้** และลงเวลาใน `missing_since` (กลับมาเมื่อไรจะถูกล้าง)
+- รายงาน/ผลรวมต้องแยกแถวที่ `missing_since IS NOT NULL` ออก: ถ้าสาขาแก้วันที่ใน sheet วันเดิมจะเป็นแถวที่หาย และวันใหม่เป็นอีกแถว
+- บันทึกด้วย `INSERT … ON CONFLICT DO UPDATE` และล็อกรายสาขา → sync รายสาขาชนกับ sync อัตโนมัติได้โดยไม่ error
 - ถ้าดึงหรืออ่าน sheet ไม่ได้ แถวเดิมของสาขานั้นคงอยู่
 - สร้างตารางอัตโนมัติตอน API เริ่มทำงาน (`_ensure_sync_blocked_rows_table`) และใน `services/db/init/08-sync-blocked-rows.sql`

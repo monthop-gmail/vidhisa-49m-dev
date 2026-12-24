@@ -53,7 +53,10 @@ async def list_organizations(
     db: AsyncSession = Depends(get_db),
     user: User | None = Depends(get_current_user_optional),
 ):
-    """List organizations with stats. Optional branch_id filter + limit."""
+    """List organizations with stats. Optional branch_id filter + limit.
+
+    หน้า dashboard สาธารณะใช้ endpoint นี้ — ไม่ login ยังเรียกได้ แต่ไม่ได้ข้อมูลติดต่อ (email, contact)
+    """
     branch_filter = scoped_branch_filter(user, branch_id)
     stmt = (
         select(
@@ -81,7 +84,7 @@ async def list_organizations(
             "id": r.Organization.id, "name": r.Organization.name,
             "org_type": r.Organization.org_type, "branch_id": r.Organization.branch_id,
             "sub_district": r.Organization.sub_district, "district": r.Organization.district,
-            "province": r.Organization.province, "email": r.Organization.email,
+            "province": r.Organization.province, "email": r.Organization.email if user else None,
             "max_participants": r.Organization.max_participants,
             "gender_male": r.Organization.gender_male,
             "gender_female": r.Organization.gender_female,
@@ -89,7 +92,7 @@ async def list_organizations(
             "enrolled_date": r.Organization.enrolled_date,
             "enrolled_until": r.Organization.enrolled_until,
             "latitude": r.Organization.latitude, "longitude": r.Organization.longitude,
-            "contact": r.Organization.contact, "status": r.Organization.status,
+            "contact": r.Organization.contact if user else None, "status": r.Organization.status,
             "total_minutes": r.total_minutes, "total_records": r.total_records,
         }
         for r in result.all()
@@ -97,9 +100,15 @@ async def list_organizations(
 
 
 @router.get("/organizations/export")
-async def export_organizations(db: AsyncSession = Depends(get_db)):
-    """Export all organizations as CSV with UTF-8 BOM for Excel compatibility."""
-    result = await db.execute(select(Organization).order_by(Organization.name))
+async def export_organizations(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """Export organizations as CSV with UTF-8 BOM (ต้อง login · branch admin ได้เฉพาะสาขาตน)."""
+    branch_filter = scoped_branch_filter(user, None)
+    stmt = select(Organization).order_by(Organization.name)
+    if isinstance(branch_filter, list):
+        stmt = stmt.where(Organization.branch_id.in_(branch_filter))
+    elif branch_filter:
+        stmt = stmt.where(Organization.branch_id == branch_filter)
+    result = await db.execute(stmt)
     orgs = result.scalars().all()
 
     output = io.StringIO()
@@ -223,7 +232,9 @@ async def import_organizations(
 
 
 @router.get("/organizations/{org_id}", response_model=OrganizationDetail)
-async def get_organization(org_id: str, db: AsyncSession = Depends(get_db)):
+async def get_organization(
+    org_id: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
     """Get details and statistics for a specific organization."""
     result = await db.execute(select(Organization).where(Organization.id == org_id))
     org = result.scalar_one_or_none()
@@ -232,6 +243,7 @@ async def get_organization(org_id: str, db: AsyncSession = Depends(get_db)):
             status_code=404,
             detail={"error": "NOT_FOUND", "message": "ไม่พบองค์กร"},
         )
+    check_branch_access(user, org.branch_id)
 
     stmt = select(
         func.coalesce(func.sum(Record.minutes), 0),
