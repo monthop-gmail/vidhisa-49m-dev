@@ -224,3 +224,47 @@ class TestSameBranchMerge:
         assert r.status_code == 400
         assert r.json()["detail"]["error"] == "NOT_UNDOABLE"
         assert client.post("/api/closing/actions/99999999/undo", json={"reference": "ไม่มีรายการ"}).status_code == 404
+
+
+class TestProjectState:
+    def test_close_blocks_new_records_and_reopen_restores(self, client, base_url):
+        with httpx.Client(base_url=base_url, timeout=10) as anon:
+            assert anon.get("/api/closing/state").status_code == 401
+            assert anon.post("/api/closing/state/close", json={"reference": "xxx"}).status_code == 401
+
+        assert client.get("/api/closing/state").json()["closed"] is False
+        pid = _participant(client, "B024", _alpha(), _alpha())
+        payload = {
+            "type": "individual", "branch_id": "B024", "name": _alpha(),
+            "participant_id": pid, "minutes": 5, "date": "2026-07-20",
+        }
+        pending = client.post("/api/records", json=payload)
+        assert pending.status_code == 201
+        total_before = client.get("/api/closing/summary").json()["total_minutes"]
+
+        assert client.post("/api/closing/state/close", json={"reference": "x"}).status_code == 422  # reference สั้นไป
+        try:
+            closed = client.post("/api/closing/state/close", json={"reference": "ทดสอบปิดรับข้อมูล"})
+            assert closed.status_code == 200, closed.text
+            state = client.get("/api/closing/state").json()
+            assert state["closed"] is True and state["reference"] == "ทดสอบปิดรับข้อมูล"
+            assert client.post("/api/closing/state/close", json={"reference": "ปิดซ้ำ"}).status_code == 409
+
+            blocked = client.post("/api/records", json={**payload, "name": _alpha()})
+            assert blocked.status_code == 409
+            assert blocked.json()["detail"]["error"] == "PROJECT_CLOSED"
+
+            # ยังอนุมัติบันทึกที่ค้างได้ และไม่มีข้อมูลใดถูกแก้จากการปิด
+            ok = client.patch(f"/api/records/{pending.json()['id']}/approve", json={"approved_by": "test"})
+            assert ok.status_code == 200
+            assert client.get("/api/closing/summary").json()["total_minutes"] == total_before + 5
+            assert client.get("/api/closing/export/certificates").status_code == 200
+        finally:
+            reopened = client.post("/api/closing/state/reopen", json={"reference": "ทดสอบเปิดกลับ"})
+        assert reopened.status_code == 200, reopened.text
+        assert client.get("/api/closing/state").json()["closed"] is False
+        assert client.post("/api/closing/state/reopen", json={"reference": "เปิดซ้ำ"}).status_code == 409
+        assert client.post("/api/records", json={**payload, "name": _alpha()}).status_code == 201
+
+        actions = [a["action"] for a in client.get("/api/closing/actions").json()["actions"][:2]]
+        assert actions == ["project_reopen", "project_close"]

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.anti_fraud import validate_record
 from app.auth import get_current_user, require_central_admin, scoped_branch_filter
 from app.branch_auth import check_branch_access
+from app.closing_state import ensure_project_open
 from app.database import get_db
 from app.events import publish
 from app.models import Branch, Organization, Participant, Record, User
@@ -133,7 +134,7 @@ async def export_records(
     )
 
 
-@router.post("/records/import")
+@router.post("/records/import", dependencies=[Depends(ensure_project_open)])
 async def import_records(
     file: UploadFile = File(...),
     user: User = Depends(require_central_admin),
@@ -235,7 +236,9 @@ async def import_records(
     }
 
 
-@router.post("/records", response_model=RecordResponse, status_code=201)
+@router.post(
+    "/records", response_model=RecordResponse, status_code=201, dependencies=[Depends(ensure_project_open)]
+)
 async def create_record(
     data: RecordCreate,
     user: User = Depends(get_current_user),

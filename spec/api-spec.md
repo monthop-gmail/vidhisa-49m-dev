@@ -611,3 +611,16 @@ data: approved
 - `duplicate_individual_records` นับเฉพาะคน+วัน+นาทีเดียวกันมากกว่า 1 ใบ **ในวันที่ยอดรวมเกินเพดาน** (หลายใบในวันที่ไม่เกินเพดาน = คนละรอบ ไม่ใช่ซ้ำ)
 - export `certificates` เพิ่มคอลัมน์ `minutes_year_fixed` · export ใหม่ `date_issues` (รหัสบันทึก สาขา วันที่ที่เก็บไว้ — ไม่มีชื่อคน)
 - dashboard และ `/api/stats/*` ไม่ถูกแตะ ยังอ่านวันที่ตามที่เก็บไว้
+
+### ปิดโครงการ — สถานะปิดรับข้อมูล (`closing_state.py`, `closing_actions.py`)
+
+สถานะอ่านจาก `closing_actions` ใบล่าสุดของ `project_close` / `project_reopen` (ไม่มีตารางใหม่) ค่าเริ่มต้น = เปิด
+
+- `GET /api/closing/state` → `{closed, since, by, reference}`
+- `POST /api/closing/state/close` `{reference, note?}` · `POST /api/closing/state/reopen` `{reference, note?}` — central admin · 409 `STATE_UNCHANGED` ถ้าอยู่ในสถานะนั้นแล้ว
+- เมื่อปิด:
+  - `POST /api/records`, `POST /api/records/import`, `DELETE /api/ggs/branch/{id}/records` → 409 `PROJECT_CLOSED`
+  - `_sync_record_ind` และ `sync_all_record_ind` คืน `status: "skip"` (รวม auto-sync และปุ่ม sync ด้วยมือ)
+  - ยังทำได้: อนุมัติ/ปฏิเสธบันทึกที่ค้าง · ลงทะเบียนผู้เข้าร่วม/หน่วยงาน · จับคู่/รวม · ส่งออก
+- การปิดไม่แก้และไม่ลบข้อมูลใด เปิดกลับได้
+- ถ้าอ่านสถานะไม่ได้ (เช่น ตารางยังไม่ถูกสร้าง) ระบบถือว่า "เปิด" — ความผิดพลาดของฟีเจอร์นี้ต้องไม่ทำให้การบันทึกปกติหยุด
